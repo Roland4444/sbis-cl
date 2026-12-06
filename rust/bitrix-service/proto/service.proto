@@ -1,0 +1,33 @@
+syntax = "proto3";
+package relits.integration.v1;
+message AiRequest {
+  string request_id = 1;
+  string model = 2;
+  string system_prompt = 3;
+  string prompt = 4;
+  optional string json_schema = 5;
+  optional float temperature = 6;
+  optional uint32 timeout_seconds = 7;
+  repeated bytes images = 8;
+  // v0.5: original document input. Existing fields/numbers stay compatible.
+  optional bytes document_content = 9;
+  optional string document_mime = 10;
+  optional string document_name = 11;
+}
+message AiResponse {
+  string request_id = 1;
+  bool success = 2;
+  string content = 3;
+  optional string error = 4;
+  uint64 duration_ms = 5;
+  uint64 prompt_tokens = 6;
+  uint64 completion_tokens = 7;
+  bool retryable = 8;
+}
+message BitrixResponse {
+  string request_id = 1;
+  string status = 2; // DRY_RUN, CREATED, EXISTING, RECONCILE, REJECTED, RETRY_REQUIRED
+  optional int64 item_id = 3;
+  optional string error = 4;
+  optional string preview_json = 5;
+}

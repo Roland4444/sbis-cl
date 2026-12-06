@@ -1,0 +1,55 @@
+syntax = "proto3";
+
+package relits.sbis.invoice.v1;
+
+// One message per logical invoice (not per ZIP archive).
+// Common Lisp builds and serializes this message. Rust validates and creates
+// an item in Bitrix24 smart process entityTypeId=1084 (categoryId=48).
+// All optional strings use proto3 presence: missing != empty string.
+message InvoiceCreate {
+  // ---- Source identity: required by the Rust business validation ----
+  string source_system = 1;                   // Always "sbis" for this pipeline.
+  string sbis_account = 2;                    // Download profile / account ID; NOT automatically payer INN.
+  string sbis_document_id = 3;                // Saby/SBIS document identifier from the register.
+  optional string sbis_attachment_id = 4;    // Attachment identity, if available.
+  string source_sha256 = 5;                   // SHA-256 of the primary original invoice attachment (hex).
+  optional string received_at = 6;           // Source receipt time, RFC 3339, if known.
+  optional string source_document_type = 7;  // Document type returned by SBIS register/API.
+  optional string source_xml_format = 8;     // Root XML format, e.g. "АктСвер" (must NOT be treated as invoice).
+
+  // ---- Invoice content: PDF / DOCX text / structured XML / AI ----
+  string title = 9;                           // Generated heading, not a Bitrix CRM item ID.
+  string invoice_number = 10;                 // Bitrix: ufCrm26InvoiceNumber.
+  string invoice_date = 11;                   // ISO 8601 date YYYY-MM-DD.
+  string supplier_inn = 12;                   // Bitrix: ufCrm26RecipientInn.
+  string supplier_name = 13;                  // Bitrix: ufCrm26RecipientName.
+  optional string supplier_kpp = 14;         // Bitrix: ufCrm26RecipientKpp.
+  optional string supplier_account = 15;     // Bitrix: ufCrm26RecipientAccount (NOT correspondent account).
+  optional string supplier_bik = 16;         // Bitrix: ufCrm26RecipientBik.
+  optional string supplier_bank = 17;        // Bitrix: ufCrm26RecipientBank.
+  optional string supplier_corr_account = 18;// Bitrix: ufCrm26RecipientCorrAccount.
+  string payer_inn = 19;                      // Bitrix: ufCrm26PayerInn; validate against OUR legal entities.
+  optional string payer_name = 20;           // Bitrix: ufCrm26PayerName, can be resolved by Rust from payer_inn.
+  int64 amount_kopecks = 21;                 // 12996.60 RUB -> 1299660; avoid floating-point amounts.
+  string currency = 22;                       // ISO 4217, e.g. RUB.
+  optional string payment_purpose = 23;      // Bitrix: ufCrm26PaymentPurpose.
+  optional string payment_description = 24;  // Bitrix: ufCrm26PaymentDescription.
+  optional string stated_contract_number = 25; // Bitrix: ufCrm26StatedContractNumber.
+  optional string stated_contract_date = 26; // Bitrix: ufCrm26StatedContractDate, YYYY-MM-DD.
+  optional string cost_article = 27;         // Bitrix: ufCrm26CostArticle, if explicitly determined.
+  optional string handwritten_note = 28;     // Bitrix: ufCrm26HandwrittenNote.
+
+  // ---- Optional resolved CRM references; normally Rust resolves these ----
+  optional int64 supplier_company_crm_id = 29;// Bitrix: ufCrm26Company, if valid CRM company found.
+  optional int64 project_enum_id = 30;       // Bitrix: ufCrm26Project; ID from CRM enumeration.
+
+  // ---- Original attachment; exactly one of file bytes or storage key ----
+  string file_name = 31;                      // Exact original file name with real extension.
+  string file_mime = 32;                      // Detected MIME from file content, not only headers.
+  optional bytes file_content = 33;          // File bytes for direct protobuf-over-HTTPS upload.
+  optional string file_storage_key = 34;     // Alternative for large files: key in shared/object storage.
+
+  // ---- Diagnostics, not authoritative CRM data ----
+  optional string extraction_method = 35;   // xml | pdf_text | docx_text | ocr | qwen3.
+  optional double extraction_confidence = 36;// Model confidence only, not a guarantee of accuracy.
+}
