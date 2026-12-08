@@ -1,7 +1,8 @@
 [package]
 name = "ollama-service"
-version = "0.5.0"
+version = "0.5.8"
 edition = "2021"
+default-run = "ollama-service"
 
 [dependencies]
 dotenvy = "0.15"
@@ -13,10 +14,16 @@ tokio-amqp = "2"
 prost = "0.13"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde_json = "1"
+regex = "1"
 tokio = { version = "1", features = ["full"] }
 
-pdf-extract = "0.8.2"
-tempfile = "3"
+pdf-extract = "=0.12.1"
+hayro = "0.8"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tiff", "webp", "bmp", "gif"] }
+rapidocr-core = { version = "=0.2.2", default-features = false }
+# Keep the versions used by ID-Control 0.9.32.
+ort = "=2.0.0-rc.12"
+
 
 [build-dependencies]
 prost-build = "0.13"

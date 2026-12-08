@@ -1,24 +1,22 @@
 (in-package #:sbis-config)
-(defparameter *host* "mq.example.org")
-(defparameter *port* 5671)
-(defparameter *vhost* "sbis-test")
-(defparameter *user* "sbis-test-user")
-(defparameter *password* nil) ; or locally set; default: SBIS_AMQP_PASSWORD
+(defparameter *amqp-url*
+  "amqps://sbis-test-user:RABBIT_PASSWORD@romach.space:5671/sbis-test")
 (defparameter *ca* "/etc/ssl/certs/ca-certificates.crt")
 (defparameter *bitrix-requests* "relits.test1134.bitrix.requests")
 (defparameter *bitrix-responses* "relits.test1134.bitrix.responses.sbis")
 (defparameter *ai-requests* "relits.test1134.ai.requests")
 (defparameter *ai-responses* "relits.test1134.ai.responses.sbis")
 (defparameter *inbox-directory* "inbox/")
-(defparameter *demo-inbox-directory* "/mnt/bighard/part2/dump/")
+(defparameter *demo-inbox-directory*  "/home/rmch/clserv/sbis-cl/from-sbis/")
 (defparameter *spool-directory* "spool1134/")
 (defparameter *offline-spool-directory* "spool1134-offline/")
-(defparameter *ollama-model* "qwen3") ; same as Rust OLLAMA_MODEL
+(defparameter *ollama-model* "qwen3:4b-instruct")
 (defparameter *download-interval* 300)
 (defparameter *scan-interval* 3)
 (defparameter *lookback-days* 2)
 (defparameter *zip-charset* "CP866")
 (defparameter *ai-policy* :test-create) ; or :review
+(defparameter *download-interval* 300)
 (defparameter *max-archive-bytes* (* 32 1024 1024))
 (defparameter *max-file-bytes* (* 7 1024 1024))
 ;; Enable configured profiles; each account may serve multiple legal entities.
@@ -35,3 +33,10 @@
     (:id :RESVNEDR10 :login "ResVnedr10" :password-env "SBIS_PASSWORD_10" :enabled nil)
     (:id :RESVNEDR11 :login "ResVnedr11" :password-env "SBIS_PASSWORD_11" :enabled nil)
     (:id :RESVNEDR12 :login "ResVnedr12" :password-env "SBIS_PASSWORD_12" :enabled nil)))
+
+
+
+
+
+
+

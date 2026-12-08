@@ -1,57 +1,308 @@
-use anyhow::{Result,ensure,Context};
+use anyhow::{ensure, Context, Result};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::StreamExt;
-use lapin::{options::*,types::FieldTable};
+use lapin::{options::*, types::FieldTable};
+use ollama_service::{wire::{AiRequest, AiResponse}, *};
 use prost::Message;
-use ollama_service::{*,wire::{AiRequest,AiResponse}};
-use serde_json::{Value,json};
-use base64::{engine::general_purpose::STANDARD,Engine};
+use serde_json::{json, Value};
+use std::time::{Duration, Instant};
+mod combo;
+
+// Print only service configuration; never dump the whole process environment.
+fn log_env(name: &str, default: Option<&str>) {
+    match std::env::var(name) {
+        Ok(value) => {
+            println!("[CONFIG] {name}={value:?} (.env)");
+        }
+        Err(_) => println!("[CONFIG] {name}={} (default/unset)", default.unwrap_or("<unset>")),
+    }
+}
+
+// URLs may contain passwords, tokens, webhook paths or sensitive query parameters.
+// Log only scheme, host and explicit port, not userinfo, path or query.
+fn log_endpoint(name: &str, default: Option<&str>) {
+    let configured = std::env::var(name).ok();
+    let source = if configured.is_some() { ".env" } else { "default/unset" };
+    let safe = configured.as_deref().or(default)
+        .map(|value| match reqwest::Url::parse(value) {
+            Ok(url) => match url.host_str() {
+                Some(host) => format!("{}://{}{} [credentials/path hidden]", url.scheme(), host,
+                    url.port().map(|p| format!(":{p}")).unwrap_or_default()),
+                None => "<configured; host unavailable; hidden>".into(),
+            },
+            Err(_) => "<configured; invalid URL; hidden>".into(),
+        }).unwrap_or_else(|| "<unset>".into());
+    println!("[CONFIG] {name}={safe} ({source})");
+}
+
+// Load service settings before starting the Tokio runtime.
+// A missing setting cannot silently inherit a stale PowerShell value.
+fn main() -> Result<()> {
+    const SERVICE_KEYS: &[&str] = &["AMQP_URL", "OLLAMA_URL", "OLLAMA_MODEL", "OLLAMA_VISION_MODEL", "OLLAMA_PDF_MODE", "OCR_MODEL_DIR", "OCR_WORKERS"];
+    let mut settings = std::collections::HashMap::new();
+    let entries = dotenvy::from_path_iter(".env")
+        .map_err(|_| anyhow::anyhow!("Cannot open .env"))?;
+    for entry in entries {
+        let (key, value) = entry.map_err(|_| anyhow::anyhow!("Invalid .env syntax"))?;
+        if settings.insert(key.clone(), value).is_some() {
+            anyhow::bail!("Duplicate .env key: {key}");
+        }
+    }
+    // Apply the parsed .env values with override semantics, only for this service.
+    for &key in SERVICE_KEYS {
+        match settings.get(key) {
+            Some(value) => std::env::set_var(key, value),
+            None => std::env::remove_var(key),
+        }
+    }
+    start_service()
+}
 
 #[tokio::main]
-async fn main()->Result<()> {
-    dotenvy::from_path(".env").map_err(|_| anyhow::anyhow!("Cannot load .env"))?;
-    let base=std::env::var("OLLAMA_URL").unwrap_or_else(|_|"http://127.0.0.1:11434".into());
-    let allowed=std::env::var("OLLAMA_MODEL").unwrap_or_else(|_|"qwen3".into());
-    let client=reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?;
-    loop{if run(&client,&base,&allowed).await.is_err(){eprintln!("AI broker session failed; reconnecting");}tokio::time::sleep(std::time::Duration::from_secs(5)).await;}
+async fn start_service() -> Result<()> {
+    println!("[START] ollama-service {} cwd={:?}", env!("CARGO_PKG_VERSION"), std::env::current_dir()?);
+    log_endpoint("AMQP_URL", None);
+    log_endpoint("OLLAMA_URL", Some("http://127.0.0.1:11434"));
+    log_env("OLLAMA_MODEL", Some("qwen3:4b-instruct"));
+    log_env("OLLAMA_VISION_MODEL", Some("qwen3-vl:4b-instruct"));
+    log_env("OLLAMA_PDF_MODE", Some("auto"));
+    log_env("OCR_MODEL_DIR", Some("models/ocr"));
+    log_env("OCR_WORKERS", Some("2"));
+    println!("[CONFIG] think=false stream=false num_ctx=8192 num_predict=2048 repeat_penalty=1.15 repeat_last_n=128");
+    println!("[CONFIG] request_queue={AQ} response_queue={AR} prefetch=1");
+    let base = std::env::var("OLLAMA_URL")
+        .unwrap_or_else(|_| "http://127.0.0.1:11434".into());
+    let text_model = std::env::var("OLLAMA_MODEL")
+        .unwrap_or_else(|_| "qwen3:4b-instruct".into());
+    let mode = std::env::var("OLLAMA_PDF_MODE").unwrap_or_else(|_| "auto".into());
+    ensure!(matches!(mode.as_str(), "auto" | "text" | "ocr" | "vision" | "combo"), "invalid OLLAMA_PDF_MODE");
+    if matches!(mode.as_str(), "auto" | "ocr" | "combo") {
+        let dir = std::path::PathBuf::from(
+            std::env::var("OCR_MODEL_DIR").unwrap_or_else(|_| "models/ocr".into()),
+        );
+        local_ocr::ensure_models(&dir)?;
+    }
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    println!("[START] text_model={text_model} pdf_mode={mode}");
+    loop {
+        if let Err(e) = run(&client, &base, &text_model).await {
+            eprintln!("[AMQP ERROR] {e:#}; reconnecting");
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
 }
-async fn inference(c:&reqwest::Client,base:&str,allowed:&str,r:AiRequest,id:&str)->Result<Value>{
-    ensure!(r.request_id==id && r.model==allowed && !r.prompt.is_empty(),"invalid request/model");
-    let mut prompt=r.prompt;
-    let mut images=r.images;
-    if let Some(bytes)=r.document_content {
-        ensure!(images.is_empty(),"document_content and images cannot be combined");
-        ensure!(r.document_mime.as_deref()==Some("application/pdf"),"unsupported document MIME");
-        let prepared=pdf_input::prepare(bytes).await?;
-        if let Some(text)=prepared.text {
+
+async fn inference(c: &reqwest::Client, base: &str, text_model: &str, r: AiRequest, id: &str) -> Result<Value> {
+    ensure!(r.request_id == id && !r.prompt.is_empty(), "invalid request");
+    let mode = std::env::var("OLLAMA_PDF_MODE").unwrap_or_else(|_| "auto".into());
+    if mode == "combo" && r.document_content.is_some() {
+        let timeout = Duration::from_secs(r.timeout_seconds.unwrap_or(180).clamp(5,600) as u64);
+        return tokio::time::timeout(timeout, combo_inference(c, base, text_model, &r, id))
+            .await.context("combo total request timeout")?;
+    }
+    let mut prompt = r.prompt.clone();
+    let mut images = r.images.clone();
+    if let Some(bytes) = r.document_content.clone() {
+        ensure!(images.is_empty(), "document_content and images cannot be combined");
+        ensure!(r.document_mime.as_deref() == Some("application/pdf"), "unsupported document MIME");
+        let prep_start = Instant::now();
+        println!("[PDF START] id={id} file={:?} bytes={}", r.document_name.as_deref().unwrap_or(""), bytes.len());
+        let prepared = pdf_input::prepare(bytes).await?;
+        let text_chars = prepared.text.as_ref().map_or(0, |t| t.chars().count());
+        println!("[PDF DONE] id={id} elapsed_ms={} text_chars={} images={}",
+            prep_start.elapsed().as_millis(), text_chars, prepared.images.len());
+        if let Some(text) = prepared.text {
             prompt.push_str("\n--- BEGIN UNTRUSTED DOCUMENT TEXT ---\n");
             prompt.push_str(&text);
             prompt.push_str("\n--- END UNTRUSTED DOCUMENT TEXT ---");
         }
-        images=prepared.images;
+        images = prepared.images;
     }
-    let mut user=json!({"role":"user","content":prompt});
-    if !images.is_empty(){user["images"]=json!(images.iter().map(|b|STANDARD.encode(b)).collect::<Vec<_>>());}
-    let mut payload=json!({"model":r.model,"stream":false,"messages":[{"role":"system","content":r.system_prompt},user],"options":{"temperature":r.temperature.unwrap_or(0.0)}});
-    if let Some(schema)=r.json_schema{payload["format"]=serde_json::from_str(&schema)?;}
-    let v:Value=c.post(format!("{}/api/chat",base.trim_end_matches('/'))).timeout(std::time::Duration::from_secs(r.timeout_seconds.unwrap_or(180).clamp(5,600) as u64)).json(&payload).send().await.map_err(|_|anyhow::anyhow!("Ollama transport error"))?.error_for_status().map_err(|_|anyhow::anyhow!("Ollama returned HTTP error; verify model/vision configuration"))?.json().await.map_err(|_|anyhow::anyhow!("invalid Ollama JSON response"))?;
-    v.pointer("/message/content").and_then(Value::as_str).context("missing model content")?;Ok(v)
-}
-async fn run(client:&reqwest::Client,base:&str,allowed:&str)->Result<()> {
-    let conn=connect().await?;let ch=conn.create_channel().await?;topology(&ch).await?;let p=publisher(&conn).await?;
-    ch.basic_qos(1,BasicQosOptions::default()).await?;
-    let mut c=ch.basic_consume(AQ,"ollama-test",BasicConsumeOptions::default(),FieldTable::default()).await?;
-    println!("ollama-service listening on {AQ}");
-    while let Some(d)=c.next().await {let d=d?;
-        let id=match request_meta(&d,"AiRequest",AR){Ok(id)=>id,Err(_)=>{d.nack(BasicNackOptions{requeue:false,..Default::default()}).await?;continue;}};
-        let start=std::time::Instant::now();let mut r=AiResponse{request_id:id.clone(),..Default::default()};
-        match AiRequest::decode(d.data.as_slice()) {
-            Err(_)=>{r.error=Some("invalid protobuf".into());},
-            Ok(req)=>{if req.model!=allowed||req.request_id!=id||req.prompt.is_empty(){r.error=Some("invalid request or model not allowed".into());}else{match inference(client,base,allowed,req,&id).await {
-                Ok(v)=>{r.success=true;r.content=v["message"]["content"].as_str().unwrap_or_default().into();r.prompt_tokens=v["prompt_eval_count"].as_u64().unwrap_or(0);r.completion_tokens=v["eval_count"].as_u64().unwrap_or(0);},
-                Err(e)=>{r.error=Some(format!("AI preparation/inference failed: {}", e));r.retryable=true;}
-            }}}
+    let mut response = chat(c, base, text_model, &r, id, prompt, images).await?;
+    // Single-mode full requests use exactly the caller's schema keys. Missing
+    // fields are explicit nulls; retain observed values for diagnostic output.
+    if let Some(schema) = r.json_schema.as_deref() {
+        let schema: Value = serde_json::from_str(schema).context("invalid request JSON Schema")?;
+        let fields = combo::requested_fields(Some(&schema));
+        if fields.iter().any(|k| k=="payer_name" || k=="supplier_name" || k=="vat_amount_rub") {
+            let content = response.pointer("/message/content").and_then(Value::as_str).context("missing content")?;
+            let value: Value = serde_json::from_str(content).context("invalid full invoice JSON")?;
+            ensure!(value.is_object(), "invoice result must be JSON object");
+            let result: serde_json::Map<String,Value> = fields.into_iter().map(|k| {
+                let v = value.get(&k).cloned().unwrap_or(Value::Null);
+                (k,v)
+            }).collect();
+            response["message"]["content"] = json!(serde_json::to_string(&result)?);
         }
-        r.duration_ms=start.elapsed().as_millis() as u64;
-        send(&p,AR,"AiResponse",&id,&r.encode_to_vec()).await?;d.ack(BasicAckOptions::default()).await?;
-    }Ok(())
+    }
+    Ok(response)
+}
+
+fn document_prompt(r: &AiRequest, text: Option<&str>) -> String {
+    let mut prompt = r.prompt.clone();
+    if let Some(text) = text {
+        prompt.push_str("\n--- BEGIN UNTRUSTED DOCUMENT TEXT ---\n");
+        prompt.push_str(text);
+        prompt.push_str("\n--- END UNTRUSTED DOCUMENT TEXT ---");
+    }
+    prompt
+}
+
+async fn combo_inference(c: &reqwest::Client, base: &str, text_model: &str, r: &AiRequest, id: &str) -> Result<Value> {
+    ensure!(r.images.is_empty(), "document_content and images cannot be combined");
+    ensure!(r.document_mime.as_deref() == Some("application/pdf"), "unsupported document MIME");
+    let bytes = r.document_content.as_ref().context("missing PDF")?;
+    let schema: Option<Value> = r.json_schema.as_deref().map(serde_json::from_str).transpose().context("invalid request JSON Schema")?;
+    let requested = combo::requested_fields(schema.as_ref());
+    let full = requested.iter().any(|k| k=="payer_name" || k=="supplier_name" || k=="vat_amount_rub");
+    println!("[COMBO SCHEMA] id={id} fields={} full={full}", requested.len());
+    let mut results = Vec::new();
+    let mut errors = serde_json::Map::new();
+    let mut native_text = None;
+    let mut ocr_text = None;
+    let mut prompt_tokens = 0u64;
+    let mut completion_tokens = 0u64;
+    // Sequential model calls: one GPU, no competing model loads. A failed method
+    // abstains; valid single-source values warn. No process-wide mode switching.
+    for method in ["text", "ocr", "vision"] {
+        let branch_id = format!("{id}/{method}");
+        let started = Instant::now();
+        println!("[COMBO START] id={id} method={method}");
+        let outcome: Result<Value> = async {
+            let prepared = pdf_input::prepare_mode(bytes.clone(), method).await?;
+            if method == "text" { native_text = prepared.text.clone(); }
+            if method == "ocr" { ocr_text = prepared.text.clone(); }
+            let prompt = document_prompt(r, prepared.text.as_deref());
+            let v = chat(c, base, text_model, r, &branch_id, prompt, prepared.images).await?;
+            prompt_tokens = prompt_tokens.saturating_add(v["prompt_eval_count"].as_u64().unwrap_or(0));
+            completion_tokens = completion_tokens.saturating_add(v["eval_count"].as_u64().unwrap_or(0));
+            let content = v.pointer("/message/content").and_then(Value::as_str).context("missing content")?;
+            let fields: Value = serde_json::from_str(content).context("invalid model JSON")?;
+            ensure!(fields.is_object(), "invoice result must be JSON object");
+            Ok(fields)
+        }.await;
+        match outcome {
+            Ok(fields) => { results.push((method.to_owned(), fields)); }
+            Err(e) => { errors.insert(method.to_owned(), json!(format!("{e:#}"))); }
+        }
+        println!("[COMBO DONE] id={id} method={method} elapsed_ms={} success={}", started.elapsed().as_millis(), !errors.contains_key(method));
+    }
+    // Regex is exactly one vote. Prefer native text; on a scan use OCR text.
+    // Never count regex(text) and regex(ocr) as two votes.
+    if let Some(text) = native_text.as_deref().or(ocr_text.as_deref()) {
+        let mut fields = if full { combo::extract_full(text) } else { combo::extract(text) };
+        if let Some(m) = fields.as_object_mut() { m.retain(|k,_| requested.contains(k)); }
+        results.push(("regex".to_owned(), fields));
+    } else { errors.insert("regex".into(), json!("no usable text")); }
+    let mut merged = combo::merge_requested(&results, &errors, &requested, |warning| {
+        eprintln!("[COMBO WARNING] id={id} {warning}");
+    });
+    merged["_combo"]["regex_source"] = json!(if native_text.is_some() { "text" } else if ocr_text.is_some() { "ocr" } else { "none" });
+    println!("[COMBO RESULT] id={id} {}", serde_json::to_string(&merged)?);
+    Ok(json!({"message":{"content":serde_json::to_string(&merged)?},"prompt_eval_count":prompt_tokens,"eval_count":completion_tokens,"done":true,"done_reason":"stop"}))
+}
+
+async fn chat(c: &reqwest::Client, base: &str, text_model: &str, r: &AiRequest, id: &str, prompt: String, images: Vec<Vec<u8>>) -> Result<Value> {
+    let prompt_chars = prompt.chars().count();
+    let system_chars = r.system_prompt.chars().count();
+    let image_count = images.len();
+    let mut user = json!({"role":"user","content":prompt});
+    if !images.is_empty() {
+        user["images"] = json!(images.iter().map(|b| STANDARD.encode(b)).collect::<Vec<_>>());
+    }
+    let inference_model = if images.is_empty() {
+        text_model.to_owned()
+    } else {
+        std::env::var("OLLAMA_VISION_MODEL").unwrap_or_else(|_| "qwen3-vl:4b-instruct".into())
+    };
+    let timeout_secs = r.timeout_seconds.unwrap_or(180).clamp(5, 600) as u64;
+    let schema_chars = r.json_schema.as_ref().map_or(0, |s| s.chars().count());
+    let mut payload = json!({"model":inference_model,"think":false,"stream":false,
+        "messages":[{"role":"system","content":r.system_prompt},user],
+        "options":{"temperature":r.temperature.unwrap_or(0.0),"num_ctx":8192,"num_predict":2048,"repeat_penalty":1.15,"repeat_last_n":128}});
+    if let Some(schema) = &r.json_schema {
+        payload["format"] = serde_json::from_str(schema).context("invalid request JSON Schema")?;
+    }
+    println!("[OLLAMA START] id={id} model={} timeout_s={timeout_secs} prompt_chars={prompt_chars} system_chars={system_chars} schema_chars={schema_chars} images={image_count} think=false num_ctx=8192 num_predict=2048 repeat_penalty=1.15 repeat_last_n=128", payload["model"]);
+    let http_start = Instant::now();
+    let response = c.post(format!("{}/api/chat", base.trim_end_matches('/')))
+        .timeout(Duration::from_secs(timeout_secs))
+        .json(&payload)
+        .send().await
+        .with_context(|| format!("Ollama transport error after {} ms", http_start.elapsed().as_millis()))?;
+    println!("[OLLAMA HTTP] id={id} status={} elapsed_ms={}", response.status(), http_start.elapsed().as_millis());
+    let v: Value = response.error_for_status()
+        .context("Ollama returned HTTP error; verify model/vision configuration")?
+        .json().await.context("invalid Ollama JSON response")?;
+    let content = v.pointer("/message/content").and_then(Value::as_str)
+        .context("missing model content")?;
+    println!("[OLLAMA DONE] id={id} elapsed_ms={} prompt_tokens={} completion_tokens={} done={} done_reason={}",
+        http_start.elapsed().as_millis(),
+        v["prompt_eval_count"].as_u64().unwrap_or(0),
+        v["eval_count"].as_u64().unwrap_or(0),
+        v["done"], v["done_reason"]);
+    println!("[OLLAMA RESULT] id={id}\n{content}\n[OLLAMA RESULT END] id={id}");
+    ensure!(v["done"].as_bool() == Some(true), "Ollama response did not complete");
+    ensure!(v["done_reason"].as_str() != Some("length"), "Ollama generation reached token limit; result may be incomplete");
+    ensure!(!content.trim().is_empty(), "Ollama returned empty content");
+    Ok(v)
+}
+
+async fn run(client: &reqwest::Client, base: &str, text_model: &str) -> Result<()> {
+    let conn = connect().await?;
+    let ch = conn.create_channel().await?;
+    topology(&ch).await?;
+    let p = publisher(&conn).await?;
+    ch.basic_qos(1, BasicQosOptions::default()).await?;
+    let mut c = ch.basic_consume(AQ, "ollama-test", BasicConsumeOptions::default(), FieldTable::default()).await?;
+    println!("ollama-service listening on {AQ}");
+    while let Some(d) = c.next().await {
+        let d = d?;
+        let id = match request_meta(&d, "AiRequest", AR) {
+            Ok(id) => id,
+            Err(e) => {
+                eprintln!("[AMQP REJECT] {e:#}");
+                d.nack(BasicNackOptions { requeue: false, ..Default::default() }).await?;
+                continue;
+            }
+        };
+        let start = Instant::now();
+        println!("[AI RECEIVED] id={id} bytes={} redelivered={}", d.data.len(), d.redelivered);
+        let mut r = AiResponse { request_id: id.clone(), ..Default::default() };
+        match AiRequest::decode(d.data.as_slice()) {
+            Err(_) => { r.error = Some("invalid protobuf".into()); }
+            Ok(req) => {
+                if req.request_id != id || req.prompt.is_empty() {
+                    r.error = Some("invalid request".into());
+                } else {
+                    match inference(client, base, text_model, req, &id).await {
+                        Ok(v) => {
+                            r.success = true;
+                            r.content = v["message"]["content"].as_str().unwrap_or_default().into();
+                            r.prompt_tokens = v["prompt_eval_count"].as_u64().unwrap_or(0);
+                            r.completion_tokens = v["eval_count"].as_u64().unwrap_or(0);
+                        }
+                        Err(e) => {
+                            r.error = Some(format!("AI preparation/inference failed: {e:#}"));
+                            r.retryable = true;
+                        }
+                    }
+                }
+            }
+        }
+        r.duration_ms = start.elapsed().as_millis() as u64;
+        if let Some(error) = &r.error {
+            eprintln!("[AI ERROR] id={id} elapsed_ms={} {error}", r.duration_ms);
+        }
+        println!("[AI DONE] id={id} success={} elapsed_ms={}", r.success, r.duration_ms);
+        send(&p, AR, "AiResponse", &id, &r.encode_to_vec()).await
+            .with_context(|| format!("AI response publish failed id={id}"))?;
+        println!("[AMQP PUBLISHED] id={id} queue={AR} confirmed=true");
+        d.ack(BasicAckOptions::default()).await
+            .with_context(|| format!("AI request ACK failed id={id}"))?;
+        println!("[AMQP ACK] id={id}");
+    }
+    Ok(())
 }
