@@ -1,53 +1,59 @@
 (in-package #:sbis-service)
-(defun validate-rabbit-config ()
-  (unless *password* (setf *password* (env-required "SBIS_AMQP_PASSWORD")))
-  (unless (and (stringp *host*) (not (equal *host* "mq.example.org"))
-               (integerp *port*) (<= 1 *port* 65535)
-               (stringp *vhost*) (stringp *user*)
-               (stringp *password*) (plusp (length *password*))
-               (not (equal *password* "CHANGE_ME")))
-    (error "Fill RabbitMQ settings in config.lisp"))
-  (unless (and (stringp *ca*) (probe-file *ca*)) (error "CA bundle not found")))
 
-;; cl-rabbit uses rabbitmq-c, native AMQPS with certificate verification.
-;; Each thread owns a connection; channel 1 is never shared across threads.
+(defun validate-rabbit-config ()
+  (unless (and (stringp *amqp-url*) (>= (length *amqp-url*) 8)
+               (string= "amqps://" *amqp-url* :end2 8)
+               (not (search "CHANGE_ME" *amqp-url*)))
+    (error "Set AMQPS URL in config.lisp"))
+  t)
+
+(defmacro with-rabbit (() &body body)
+  `(let ((url *amqp-url*))
+     (validate-rabbit-config)
+     (cl-bunny:with-connection (url)
+       (cl-bunny:with-channel () ,@body))))
+
 (defun call-with-rabbit (fn)
-  (let ((conn (cl-rabbit:new-connection)))
-    (unwind-protect
-         (let ((socket (cl-rabbit:ssl-socket-new conn)))
-           (cl-rabbit:ssl-socket-set-cacert socket *ca*)
-           (cl-rabbit:ssl-socket-set-verify socket t)
-           (cl-rabbit:socket-open socket *host* *port*)
-           (cl-rabbit:login-sasl-plain conn *vhost* *user* *password* :heartbeat 30)
-           (cl-rabbit:channel-open conn 1)
-           (funcall fn conn))
-      (ignore-errors (cl-rabbit:destroy-connection conn)))))
-(defun confirmed-publish (conn queue reply-queue typ id bytes)
-  (cl-rabbit:basic-publish conn 1 :exchange "" :routing-key queue :mandatory t
-                           :body bytes :properties `((:content-type . "application/x-protobuf")
-                            (:delivery-mode . 2) (:type . ,typ) (:message-id . ,id)
-                            (:correlation-id . ,id) (:reply-to . ,reply-queue)))
-  ;; Exactly one outstanding publish per channel. A basic.return is failure,
-  ;; even if broker subsequently sends a publisher ACK.
-  (let ((frame (cl-rabbit:simple-wait-frame conn)))
-    (unless (typep frame 'cl-rabbit:method-frame-basic-acknowledgment)
-      (error "Publish not confirmed/routed"))))
+  "Compatibility wrapper for earlier diagnostic commands; argument is the connection."
+  (with-rabbit () (funcall fn cl-bunny:*connection*)))
+
+(defun test-rabbit ()
+  "Connect and passively check the existing queues. No publishing or consuming."
+  (with-rabbit ()
+    (dolist (name (list *bitrix-requests* *bitrix-responses*
+                        *ai-requests* *ai-responses*))
+      (cl-bunny:queue.declare :name name :passive t)
+      (format t "~&QUEUE OK: ~A~%" name))
+    (format t "~&RabbitMQ connection OK~%")
+    t))
+
+(defun confirmed-publish (queue reply-queue typ id bytes)
+  (multiple-value-bind (message acked)
+      (cl-bunny:publish (cl-bunny:exchange.default) bytes
+                        :routing-key queue :mandatory t :nowait nil
+                        :properties (list :content-type "application/x-protobuf"
+                                          :delivery-mode 2 :type typ
+                                          :message-id id :correlation-id id
+                                          :reply-to reply-queue))
+    (declare (ignore message))
+    (unless acked (error "RabbitMQ publish not confirmed: ~A" id))))
+
 (defun publish-file (path queue reply typ)
   (let ((id (pathname-name path)))
     (unless (safe-id-p id) (error "Unsafe request ID"))
     (let ((data (read-octets path)))
       (when (> (length data) (* 8 1024 1024)) (error "Request exceeds MVP limit"))
-      ;; Open only while publishing, so idle publisher need not pump heartbeats.
-      (call-with-rabbit (lambda (conn)
-        ;; Rust starts first and declares durable test topology. Passive check avoids conflicts.
-        (cl-rabbit:queue-declare conn 1 :queue queue :passive t)
-        (cl-rabbit:queue-declare conn 1 :queue reply :passive t)
-        (cl-rabbit:confirm-select conn 1)
-        (confirmed-publish conn queue reply typ id data)))
-      (let ((dst (merge-pathnames (spool-path (format nil "sent/~A.~A" id (pathname-type path))))))
+      (with-rabbit ()
+        ;; Passive declarations preserve the existing server-side DLQ arguments.
+        (cl-bunny:queue.declare :name queue :passive t)
+        (cl-bunny:queue.declare :name reply :passive t)
+        (cl-bunny:channel.confirm)
+        (confirmed-publish queue reply typ id data))
+      (let ((dst (spool-path (format nil "sent/~A.~A" id (pathname-type path)))))
         (ensure-directories-exist dst)
         (uiop:rename-file-overwriting-target path dst))
       (format t "~&Published ~A (confirmed)~%" id))))
+
 (defun outbox-selected-p (path selected)
   (let* ((req (pathname-name path)) (split (search "--" req))
          (id (and split (subseq req 0 split))))
@@ -66,31 +72,34 @@
                   (publish-file path *ai-requests* *ai-responses* "AiRequest"))
             (error (e) (format *error-output* "~&Publish ~A failed (~A); will retry~%" (pathname-name path) (type-of e)))))))
     (sleep 2)))
+(defun handle-rabbit-response (message kind)
+  (let* ((id (cl-bunny:message-correlation-id message))
+         (body (cl-bunny:message-body message))
+         (fields (and (safe-id-p id)
+                      (typep body '(vector (unsigned-byte 8)))
+                      (<= (length body) (* 8 1024 1024))
+                      (equal (cl-bunny:message-content-type message) "application/x-protobuf")
+                      (equal (cl-bunny:message-type message)
+                             (if (string= kind "ai") "AiResponse" "BitrixResponse"))
+                      (handler-case (decode-flat body) (error () nil)))))
+    (if (not (and fields (equal id (text-field fields 1))))
+        (cl-bunny:message.nack message :requeue nil)
+        (let ((path (spool-path (format nil "responses/~A/~A-~A.pb" kind id (sha256 body)))))
+          ;; Disk errors propagate without ACK; closing connection requeues the delivery.
+          (durable-write path body)
+          (cl-bunny:message.ack message)
+          (if (string= kind "ai")
+              (format t "~&AI ~A success=~A~%" id (cdr (assoc 2 fields)))
+              (format t "~&BITRIX ~A status=~A item_id=~A~%"
+                      id (text-field fields 2) (cdr (assoc 3 fields))))))))
+
 (defun response-loop (queue kind)
-  (call-with-rabbit
-   (lambda (conn)
-     (cl-rabbit:queue-declare conn 1 :queue queue :passive t)
-     (cl-rabbit:basic-qos conn 1 :prefetch-count 1)
-     (cl-rabbit:basic-consume conn 1 queue :no-ack nil)
-     (loop
-       (let ((e (cl-rabbit:consume-message conn)))
-         (when e
-           (let* ((m (cl-rabbit:envelope/message e))
-                  (props (cl-rabbit:message/properties m))
-                  (id (cdr (assoc :correlation-id props)))
-                  (body (cl-rabbit:message/body m))
-                  (tag (cl-rabbit:envelope/delivery-tag e)))
-             (if (or (not (safe-id-p id))
-                     (> (length body) (* 8 1024 1024))
-                     (not (equal (cdr (assoc :content-type props)) "application/x-protobuf"))
-                     (not (equal (cdr (assoc :type props)) (if (string= kind "ai") "AiResponse" "BitrixResponse")))
-                     (not (handler-case (equal id (text-field (decode-flat body) 1)) (error () nil))))
-                 (cl-rabbit:basic-nack conn 1 tag :requeue nil)
-                 (let* ((f (decode-flat body))
-                        (path (spool-path (format nil "responses/~A/~A-~A.pb" kind id (sha256 body)))))
-                   ;; Keep all distinct responses; ACK only after local file persistence.
-                   (durable-write path body)
-                   (cl-rabbit:basic-ack conn 1 tag)
-                   (if (string= kind "ai")
-                       (format t "~&AI ~A success=~A~%" id (cdr (assoc 2 f)))
-                       (format t "~&BITRIX ~A status=~A item_id=~A~%" id (text-field f 2) (cdr (assoc 3 f)))))))))))))
+  (with-rabbit ()
+    (let ((q (cl-bunny:queue.declare :name queue :passive t)))
+      (cl-bunny:qos :prefetch-count 1)
+      (cl-bunny:subscribe q (lambda (message) (handle-rabbit-response message kind))
+                          :type :sync :no-ack nil)
+      (format t "~&[AMQP] READY ~A~%" queue)
+      (loop while (and (cl-bunny:connection-open-p cl-bunny:*connection*)
+                       (cl-bunny:channel-open-p))
+            do (cl-bunny:consume :one-shot t :timeout 1)))))
