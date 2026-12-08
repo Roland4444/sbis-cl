@@ -161,6 +161,7 @@ async fn combo_inference(c: &reqwest::Client, base: &str, text_model: &str, r: &
     let mut results = Vec::new();
     let mut errors = serde_json::Map::new();
     let mut native_text = None;
+    let mut native_missing_pages = Vec::new();
     let mut ocr_text = None;
     let mut prompt_tokens = 0u64;
     let mut completion_tokens = 0u64;
@@ -171,8 +172,12 @@ async fn combo_inference(c: &reqwest::Client, base: &str, text_model: &str, r: &
         let started = Instant::now();
         println!("[COMBO START] id={id} method={method}");
         let outcome: Result<Value> = async {
-            let prepared = pdf_input::prepare_mode(bytes.clone(), method).await?;
-            if method == "text" { native_text = prepared.text.clone(); }
+            let prepare_mode = if method == "text" { "combo-text" } else { method };
+            let prepared = pdf_input::prepare_mode(bytes.clone(), prepare_mode).await?;
+            if method == "text" {
+                native_text = prepared.text.clone();
+                native_missing_pages = prepared.native_missing_pages.clone();
+            }
             if method == "ocr" { ocr_text = prepared.text.clone(); }
             let prompt = document_prompt(r, prepared.text.as_deref());
             let v = chat(c, base, text_model, r, &branch_id, prompt, prepared.images).await?;
@@ -200,6 +205,21 @@ async fn combo_inference(c: &reqwest::Client, base: &str, text_model: &str, r: &
         eprintln!("[COMBO WARNING] id={id} {warning}");
     });
     merged["_combo"]["regex_source"] = json!(if native_text.is_some() { "text" } else if ocr_text.is_some() { "ocr" } else { "none" });
+    if !native_missing_pages.is_empty() {
+        let warning = json!({
+            "method": "text",
+            "reasons": ["partial_native_text"],
+            "pages": &native_missing_pages
+        });
+        eprintln!("[COMBO WARNING] id={id} {warning}");
+        merged["_combo"]["native_missing_pages"] = json!(&native_missing_pages);
+        if let Some(warnings) = merged["_combo"]["warnings"].as_array_mut() {
+            warnings.push(warning);
+        }
+        if merged["_combo"]["decision"].as_str() == Some("consensus") {
+            merged["_combo"]["decision"] = json!("accepted_with_warnings");
+        }
+    }
     println!("[COMBO RESULT] id={id} {}", serde_json::to_string(&merged)?);
     Ok(json!({"message":{"content":serde_json::to_string(&merged)?},"prompt_eval_count":prompt_tokens,"eval_count":completion_tokens,"done":true,"done_reason":"stop"}))
 }

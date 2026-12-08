@@ -7,6 +7,8 @@ use std::path::PathBuf;
 pub struct PreparedPdf {
     pub text: Option<String>,
     pub images: Vec<Vec<u8>>,
+    // 1-based page numbers without usable native text in the COMBO text branch.
+    pub native_missing_pages: Vec<usize>,
 }
 const MAX_PDF: usize = 7 * 1024 * 1024;
 const MAX_PAGES: usize = 8;
@@ -35,13 +37,13 @@ fn usable_text(text: &str) -> bool {
 }
 
 fn prepare_sync(bytes: Vec<u8>, mode: &str) -> Result<PreparedPdf> {
-    ensure!(matches!(mode, "auto" | "text" | "ocr" | "vision"), "invalid OLLAMA_PDF_MODE");
+    ensure!(matches!(mode, "auto" | "text" | "combo-text" | "ocr" | "vision"), "invalid OLLAMA_PDF_MODE");
     let pdf = hayro::hayro_syntax::Pdf::new(bytes.clone())
         .map_err(|e| anyhow::anyhow!("Hayro PDF parse failed: {e:?}"))?;
     let total = pdf.pages().len();
     ensure!(total > 0 && total <= MAX_PAGES, "empty or >8-page PDF; manual review, never truncate");
 
-    let extracted = if matches!(mode, "auto" | "text") {
+    let extracted = if matches!(mode, "auto" | "text" | "combo-text") {
         std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem_by_pages(&bytes).ok())
             .ok().flatten().filter(|pages| pages.len() == total)
     } else { None };
@@ -52,6 +54,9 @@ fn prepare_sync(bytes: Vec<u8>, mode: &str) -> Result<PreparedPdf> {
     if missing.is_empty() {
         println!("[PDF] {total} page(s), native text only");
         return finish_text(texts);
+    }
+    if mode == "combo-text" {
+        return finish_partial_native_text(texts, missing);
     }
     if mode == "text" {
         bail!("PDF has pages without usable text; use auto/ocr/vision");
@@ -95,7 +100,7 @@ fn prepare_sync(bytes: Vec<u8>, mode: &str) -> Result<PreparedPdf> {
             images.push(png);
         }
         println!("[PDF] {total} page(s), Hayro -> vision");
-        return Ok(PreparedPdf { text: None, images });
+        return Ok(PreparedPdf { text: None, images, native_missing_pages: vec![] });
     }
 
     let model_dir = PathBuf::from(std::env::var("OCR_MODEL_DIR").unwrap_or_else(|_| "models/ocr".into()));
@@ -121,12 +126,27 @@ fn prepare_sync(bytes: Vec<u8>, mode: &str) -> Result<PreparedPdf> {
     finish_text(texts)
 }
 
+// COMBO keeps native text from usable pages instead of dropping the entire
+// branch. OCR and vision remain separate full-document branches.
+fn finish_partial_native_text(mut texts: Vec<String>, missing: Vec<usize>) -> Result<PreparedPdf> {
+    ensure!(missing.len() < texts.len(), "PDF has no usable native text");
+    let total = texts.len();
+    let pages: Vec<usize> = missing.iter().map(|&i| i + 1).collect();
+    for i in missing {
+        texts[i] = "[No usable native text on this page; see OCR/vision]".into();
+    }
+    println!("[PDF] {total} page(s), partial native text; missing native pages={pages:?}");
+    let mut prepared = finish_text(texts)?;
+    prepared.native_missing_pages = pages;
+    Ok(prepared)
+}
+
 fn finish_text(texts: Vec<String>) -> Result<PreparedPdf> {
     let text = texts.into_iter().enumerate()
         .map(|(i, text)| format!("--- PAGE {} ---\n{}", i+1, text))
         .collect::<Vec<_>>().join("\n\n");
     ensure!(text.chars().count() <= MAX_TEXT_CHARS, "PDF text too long for pilot; manual review");
-    Ok(PreparedPdf { text: Some(text), images: vec![] })
+    Ok(PreparedPdf { text: Some(text), images: vec![], native_missing_pages: vec![] })
 }
 
 #[cfg(test)]
@@ -140,6 +160,21 @@ mod tests {
         assert!(!super::usable_text("123"));
         assert!(super::usable_text(&"Счет на оплату. Поставщик. Покупатель. Сумма. ".repeat(5)));
         assert!(!super::usable_text(&format!("{}{}", "А".repeat(100), "\u{fffd}".repeat(30))));
+    }
+    #[test]
+    fn combo_keeps_native_invoice_with_image_only_appendix() {
+        let invoice = "Счет на оплату. Поставщик. Покупатель. Сумма. ".repeat(5);
+        let result = super::finish_partial_native_text(
+            vec![invoice.clone(), "Powered by TCPDF".into()], vec![1],
+        ).unwrap();
+        let text = result.text.unwrap();
+        assert!(text.contains(&invoice));
+        assert!(text.contains("--- PAGE 2 ---"));
+        assert_eq!(result.native_missing_pages, vec![2]);
+    }
+    #[test]
+    fn combo_does_not_invent_native_text_for_scans() {
+        assert!(super::finish_partial_native_text(vec!["".into()], vec![0]).is_err());
     }
     #[test]
     fn page_order_is_preserved() {
