@@ -1,0 +1,36 @@
+(in-package #:sbis-config)
+;; AMQPS connection URI; set the actual password locally, never commit it.
+(defparameter *amqp-url*
+  "amqps://sbis-test-user:91ab11241270bc7a015df187847c4e4359f1d62b9e99a50a@romach.space:5671/sbis-test")
+(defparameter *bitrix-requests* "relits.test1134.bitrix.requests")
+(defparameter *bitrix-responses* "relits.test1134.bitrix.responses.sbis")
+(defparameter *ai-requests* "relits.test1134.ai.requests")
+(defparameter *ai-responses* "relits.test1134.ai.responses.sbis")
+(defparameter *inbox-directory* "inbox/")
+(defparameter *demo-inbox-directory* "/home/rmch/clserv/sbis-cl/from-sbis")
+(defparameter *spool-directory* "spool1134/")
+(defparameter *offline-spool-directory* "spool1134-offline/")
+(defparameter *ollama-model* "qwen3") ; same as Rust OLLAMA_MODEL
+(defparameter *download-interval* 300)
+(defparameter *scan-interval* 3)
+(defparameter *lookback-days* 2)
+(defparameter *zip-charset* "CP866")
+(defparameter *ai-policy* :test-create) ; or :review
+(defparameter *max-archive-bytes* (* 32 1024 1024))
+(defparameter *max-file-bytes* (* 7 1024 1024))
+;; Enable configured profiles; each account may serve multiple legal entities.
+(defparameter *sbis-profiles*
+  '((:id :RESVNEDR   :login "ResVnedr"   :password-env "eYct6cqA"  :enabled nil)
+    (:id :RESVNEDR2  :login "ResVnedr2"  :password-env "eYct6cqA"  :enabled nil)
+    (:id :RESVNEDR3  :login "ResVnedr3"  :password-env "eYct6cqA"  :enabled nil)
+    (:id :RESVNEDR4  :login "ResVnedr4"  :password-env "eYct6cqA"  :enabled nil)
+    (:id :RESVNEDR5  :login "ResVnedr5"  :password-env "eYct6cqA"  :enabled nil)
+    (:id :RESVNEDR6  :login "ResVnedr6"  :password-env "eYct6cqA"  :enabled nil)
+    (:id :RESVNEDR7  :login "ResVnedr7"  :password-env "eYct6cqA"  :enabled nil)
+    (:id :RESVNEDR8  :login "ResVnedr8"  :password-env "eYct6cqA"  :enabled nil)
+    (:id :RESVNEDR9  :login "ResVnedr9"  :password-env "eYct6cqA"  :enabled nil)
+    (:id :RESVNEDR10 :login "ResVnedr10" :password-env "eYct6cqA" :enabled nil)
+    (:id :RESVNEDR11 :login "ResVnedr11" :password-env "eYct6cqA" :enabled nil)
+    (:id :RESVNEDR12 :login "ResVnedr12" :password-env "eYct6cqA" :enabled nil)))
+
+

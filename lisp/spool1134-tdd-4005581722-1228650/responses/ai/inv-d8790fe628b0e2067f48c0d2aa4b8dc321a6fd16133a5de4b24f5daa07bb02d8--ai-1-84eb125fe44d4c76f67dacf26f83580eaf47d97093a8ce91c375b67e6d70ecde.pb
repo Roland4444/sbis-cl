@@ -1,0 +1,2 @@
+
+Jinv-d8790fe628b0e2067f48c0d2aa4b8dc321a6fd16133a5de4b24f5daa07bb02d8--ai-1ö{"document_type":"invoice","invoice_number":"28\/346044\/04","invoice_date":"2026-11-01","supplier_inn":"3017041554","supplier_name":"\u041F\u0410\u041E \u0410\u042D\u0421\u041A","payer_inn":"3000011270","amount_kopecks":1299660,"currency":"RUB"}

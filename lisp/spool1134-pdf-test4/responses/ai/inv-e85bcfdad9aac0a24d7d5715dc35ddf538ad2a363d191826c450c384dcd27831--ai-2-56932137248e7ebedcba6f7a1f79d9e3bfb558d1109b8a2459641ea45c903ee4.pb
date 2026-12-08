@@ -1,0 +1,2 @@
+
+Jinv-e85bcfdad9aac0a24d7d5715dc35ddf538ad2a363d191826c450c384dcd27831--ai-2"çAI preparation/inference failed: Ollama transport error: error sending request for url (http://127.0.0.1:11434/api/chat): operation timed out(Êß@
