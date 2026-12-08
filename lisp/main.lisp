@@ -72,6 +72,7 @@
                   (advance-jobs (all-job-ids))
                   (sleep *scan-interval*))
          (stop-threads threads))))))
+(declaim (ftype function run-tests))
 (defun main (&optional (args (cdr sb-ext:*posix-argv*)))
   (cond ((null args) (run-pilot))
         ((equal (first args) "--pilot") (run-pilot))
