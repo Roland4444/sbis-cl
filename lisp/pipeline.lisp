@@ -100,6 +100,22 @@
     (when (jget f "stated_contract_date")
       (setf (gethash "stated_contract_date" f) (or (date-iso (jget f "stated_contract_date")) (error "Invalid contract date"))))
     f))
+;; Bound only by the scanner of a date-range run. Persisted in each job so
+;; asynchronous AI replies and restarts never lose the title suffix.
+(defvar *invoice-title-suffix* nil)
+(defun normalize-title-suffix (suffix)
+  (unless (or (null suffix) (stringp suffix)) (error "Suffix must be a string or NIL"))
+  (when (and suffix (or (> (length suffix) 100)
+                         (some (lambda (c) (or (< (char-code c) 32) (= (char-code c) 127))) suffix)))
+    (error "Suffix must be at most 100 characters, without control characters"))
+  (nonblank suffix))
+(defun invoice-title (meta fields)
+  (let ((suffix (normalize-title-suffix (jget meta "title_suffix"))))
+    (if (equal suffix "[LIVE]")
+        (format nil "[LIVE] ~A — №~A" (jget fields "supplier_name")
+                (jget fields "invoice_number"))
+        (format nil "[TEST] ~A — №~A~@[ ~A~]" (jget fields "supplier_name")
+                (jget fields "invoice_number") suffix))))
 (defun encode-invoice (meta fields bytes method)
   "Wire-compatible InvoiceCreate from proto/sbis_invoice_create.proto."
   (let ((out (octets)))
@@ -108,7 +124,7 @@
     (dolist (p `((1 . "sbis") (2 . ,(jget meta "profile")) (3 . ,(jget meta "document_id"))
                  (4 . ,(jget meta "attachment_id")) (5 . ,(jget meta "pdf_sha256"))
                  (7 . ,(jget meta "document_type")) (8 . ,(jget meta "xml_format"))
-                 (9 . ,(format nil "[TEST] ~A — №~A" (jget fields "supplier_name") (jget fields "invoice_number")))
+                 (9 . ,(invoice-title meta fields))
                  (31 . ,(jget meta "file_name")) (32 . "application/pdf") (35 . ,method)))
       (pb-string out (car p) (nonblank (cdr p))))
     (dolist (p *invoice-string-fields*) (pb-string out (car p) (nonblank (jget fields (cdr p)))))
@@ -386,10 +402,14 @@
     (when (state-read id)
       (unless (equal digest (jget (json-read (read-text meta-path)) "source_digest"))
         (format *error-output* "~&Revision conflict: ~A ~A; existing job retained~%" (jget manifest "document_id") name))
+      (when (and *invoice-title-suffix*
+                 (not (equal *invoice-title-suffix* (jget (json-read (read-text meta-path)) "title_suffix"))))
+        (format t "~&[TITLE] existing job ~A retains its original title suffix; no duplicate or rename~%" id))
       (return-from create-invoice-job id))
     (let ((meta (json-object "profile" profile "document_id" (jget manifest "document_id") "attachment_id" aid
                              "document_type" (jget manifest "document_type") "document_name" (jget manifest "document_name")
                              "source_member" name "source_digest" digest "xml_format" format
+                             "title_suffix" *invoice-title-suffix*
                              "file_member" (and pdf (zip-member-name pdf)) "file_name" (and pdf (zip-leaf (zip-member-name pdf)))
                              "pdf_sha256" (and pdf-bytes (sha256 pdf-bytes))
                              "own_inn" (manifest-own-inn manifest) "counterparty_inn" (manifest-counterparty-inn manifest)

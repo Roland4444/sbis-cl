@@ -57,15 +57,16 @@
 (defun outbox-selected-p (path selected)
   (let* ((req (pathname-name path)) (split (search "--" req))
          (id (and split (subseq req 0 split))))
-    (and id (or (null selected) (member id selected :test #'equal))
+    (and id (or (null selected)
+                (if (functionp selected) (funcall selected id) (member id selected :test #'equal)))
          (let ((state (state-read id)))
            (and (equal (jget state "request_id") req)
                 (equal (pending-kind state) (pathname-type path)))))))
 (defun outbox-loop (&optional selected)
-  (loop
+  (loop until (worker-stop-requested-p) do
     (dolist (kind '("invoice" "ai"))
       (dolist (path (directory (spool-path (format nil "outbox/*.~A" kind))))
-        (when (outbox-selected-p path selected)
+        (when (and (not (worker-stop-requested-p)) (outbox-selected-p path selected))
           (handler-case
               (if (equal kind "invoice")
                   (publish-file path *bitrix-requests* *bitrix-responses* "InvoiceCreate")
@@ -100,6 +101,7 @@
       (cl-bunny:subscribe q (lambda (message) (handle-rabbit-response message kind))
                           :type :sync :no-ack nil)
       (format t "~&[AMQP] READY ~A~%" queue)
-      (loop while (and (cl-bunny:connection-open-p cl-bunny:*connection*)
+      (loop while (and (not (worker-stop-requested-p))
+                       (cl-bunny:connection-open-p cl-bunny:*connection*)
                        (cl-bunny:channel-open-p))
             do (cl-bunny:consume :one-shot t :timeout 1)))))

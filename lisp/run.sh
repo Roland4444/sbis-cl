@@ -3,7 +3,7 @@
 set -euo pipefail
 export LC_ALL=C.UTF-8
 cd "$(dirname "$0")"
-if [ "$#" -eq 0 ]; then set -- --eval '(sbis-service:run-pilot)'; fi
+if [ "$#" -eq 0 ]; then set -- --eval '(sbis-service:main nil)'; fi
 exec sbcl --noinform --non-interactive \
  --load dependencies.lisp --load package.lisp --load config.lisp \
  --load protobuf.lisp --load common.lisp --load downloader-meta.lisp \

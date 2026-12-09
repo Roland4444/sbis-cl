@@ -111,7 +111,9 @@
     (when combo
       (format stream "Режим: COMBO~%Решение Rust: ~A~%Кворум: ~A~%Предупреждений: ~D~%Неразрешённые критические поля: ~A~%"
               (pdf-test-display (jget combo "decision")) (pdf-test-display (jget combo "quorum"))
-              (length warnings) (if unresolved (pdf-test-join unresolved) "нет")))
+              (length warnings) (if unresolved (pdf-test-join unresolved) "нет"))
+      (when (jget combo "classification")
+        (format stream "Классификация до защитной проверки: ~A~%" (pdf-test-display (jget combo "classification")))))
     (when (numberp elapsed) (format stream "Полное время UTC: ~,3F с (точность 1 с)~%" elapsed))
     (when (numberp internal-elapsed) (format stream "Таймер SBCL: ~,3F с~%" internal-elapsed))
     (when (and (numberp elapsed) (numberp internal-elapsed) (> (abs (- elapsed internal-elapsed)) 2))
@@ -704,3 +706,16 @@
                       (error "AI response timeout for ~A; request may still complete" id))
                     (sleep 1))))
            (stop-threads (list worker))))))))
+
+
+(defun export-pdf-test-request (path output &key (profile :full))
+  "Write the exact standalone AiRequest protobuf without RabbitMQ."
+  (let* ((file (truename path))
+         (meta (json-object "file_name" (file-namestring file)))
+         (id (format nil "direct-lisp-~A-~A" (file-namestring file) profile))
+         (body (pdf-test-encode-request id meta (read-octets file) profile)))
+    (with-open-file (stream output :direction :output :element-type '(unsigned-byte 8)
+                           :if-exists :supersede :if-does-not-exist :create)
+      (write-sequence body stream))
+    (format t "~&[PDF REQUEST EXPORT] ~A bytes=~D~%" output (length body))
+    output))

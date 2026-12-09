@@ -75,3 +75,15 @@
               (json-object "status" status "request_id" request-id "attempt" attempt "error" error "item_id" item-id)))
 (defun status-of (id) (jget (state-read id) "status"))
 (defun log-status (id status) (format t "~&~A ~A~%" id status))
+
+;; Shared by a worker group. NIL preserves compatibility with standalone probes.
+(defstruct worker-control
+  (lock (sb-thread:make-mutex :name "SBIS-WORKER-CONTROL"))
+  (stopping nil))
+(defvar *worker-control* nil)
+(defun worker-stop-requested-p ()
+  (let ((c *worker-control*))
+    (and c (sb-thread:with-mutex ((worker-control-lock c)) (worker-control-stopping c)))))
+(defun request-worker-stop ()
+  (let ((c *worker-control*))
+    (when c (sb-thread:with-mutex ((worker-control-lock c)) (setf (worker-control-stopping c) t)))))
