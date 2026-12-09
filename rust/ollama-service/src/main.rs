@@ -37,8 +37,8 @@ fn log_endpoint(name: &str, default: Option<&str>) {
 
 // Load service settings before starting the Tokio runtime.
 // A missing setting cannot silently inherit a stale PowerShell value.
-fn main() -> Result<()> {
-    const SERVICE_KEYS: &[&str] = &["AMQP_URL", "OLLAMA_URL", "OLLAMA_MODEL", "OLLAMA_VISION_MODEL", "OLLAMA_PDF_MODE", "OCR_MODEL_DIR", "OCR_WORKERS"];
+fn load_service_env() -> Result<()> {
+    const SERVICE_KEYS: &[&str] = &["AMQP_URL", "OLLAMA_URL", "OLLAMA_MODEL", "OLLAMA_VISION_MODEL", "OLLAMA_PDF_MODE", "OCR_MODEL_DIR", "OCR_WORKERS", "COMBO_EXECUTION_MODE"];
     let mut settings = std::collections::HashMap::new();
     let entries = dotenvy::from_path_iter(".env")
         .map_err(|_| anyhow::anyhow!("Cannot open .env"))?;
@@ -55,6 +55,17 @@ fn main() -> Result<()> {
             None => std::env::remove_var(key),
         }
     }
+    Ok(())
+}
+
+fn combo_execution_mode() -> Result<String> {
+    let mode = std::env::var("COMBO_EXECUTION_MODE").unwrap_or_else(|_| "sequential".into());
+    ensure!(matches!(mode.as_str(), "sequential" | "parallel_prepare"), "invalid COMBO_EXECUTION_MODE");
+    Ok(mode)
+}
+
+fn main() -> Result<()> {
+    load_service_env()?;
     start_service()
 }
 
@@ -68,6 +79,8 @@ async fn start_service() -> Result<()> {
     log_env("OLLAMA_PDF_MODE", Some("auto"));
     log_env("OCR_MODEL_DIR", Some("models/ocr"));
     log_env("OCR_WORKERS", Some("2"));
+    log_env("COMBO_EXECUTION_MODE", Some("sequential"));
+    combo_execution_mode()?;
     println!("[CONFIG] think=false stream=false num_ctx=8192 num_predict=2048 repeat_penalty=1.15 repeat_last_n=128");
     println!("[CONFIG] request_queue={AQ} response_queue={AR} prefetch=1");
     let base = std::env::var("OLLAMA_URL")
@@ -150,6 +163,12 @@ fn document_prompt(r: &AiRequest, text: Option<&str>) -> String {
     prompt
 }
 
+fn requested_regex(text: &str, requested: &[String]) -> Value {
+    let mut fields = combo::extract_full(text);
+    if let Some(m) = fields.as_object_mut() { m.retain(|k,_| requested.contains(k)); }
+    fields
+}
+
 async fn combo_inference(c: &reqwest::Client, base: &str, text_model: &str, r: &AiRequest, id: &str) -> Result<Value> {
     ensure!(r.images.is_empty(), "document_content and images cannot be combined");
     ensure!(r.document_mime.as_deref() == Some("application/pdf"), "unsupported document MIME");
@@ -165,15 +184,35 @@ async fn combo_inference(c: &reqwest::Client, base: &str, text_model: &str, r: &
     let mut ocr_text = None;
     let mut prompt_tokens = 0u64;
     let mut completion_tokens = 0u64;
-    // Sequential model calls: one GPU, no competing model loads. A failed method
-    // abstains; valid single-source values warn. No process-wide mode switching.
+    let wall = Instant::now();
+    let execution_mode = combo_execution_mode()?;
+    println!("[COMBO EXECUTION] id={id} mode={execution_mode}");
+    let parallel = execution_mode == "parallel_prepare";
+    let mut cached_ocr = None;
+    let mut cached_vision = None;
+    // One GPU: TEXT -> OCR -> VISION HTTP calls stay sequential in both modes.
+    // In parallel_prepare, only the CPU OCR/render pipeline overlaps TEXT.
     for method in ["text", "ocr", "vision"] {
         let branch_id = format!("{id}/{method}");
         let started = Instant::now();
         println!("[COMBO START] id={id} method={method}");
-        let outcome: Result<Value> = async {
-            let prepare_mode = if method == "text" { "combo-text" } else { method };
-            let prepared = pdf_input::prepare_mode(bytes.clone(), prepare_mode).await?;
+        let cached = match method {
+            "ocr" => cached_ocr.take(),
+            "vision" => cached_vision.take(),
+            _ => None,
+        };
+        let branch = async {
+            let outcome: Result<Value> = async {
+            let prepared = match cached {
+                Some(result) => result?,
+                None => {
+                    let prep_start = Instant::now();
+                    let prepare_mode = if method == "text" { "combo-text" } else { method };
+                    let result = pdf_input::prepare_mode(bytes.clone(), prepare_mode).await;
+                    println!("[COMBO PREP] id={id} method={method} elapsed_ms={} success={}", prep_start.elapsed().as_millis(), result.is_ok());
+                    result?
+                }
+            };
             if method == "text" {
                 native_text = prepared.text.clone();
                 native_missing_pages = prepared.native_missing_pages.clone();
@@ -187,21 +226,32 @@ async fn combo_inference(c: &reqwest::Client, base: &str, text_model: &str, r: &
             let fields: Value = serde_json::from_str(content).context("invalid model JSON")?;
             ensure!(fields.is_object(), "invoice result must be JSON object");
             Ok(fields)
-        }.await;
+            }.await;
+            println!("[COMBO DONE] id={id} method={method} elapsed_ms={} success={}", started.elapsed().as_millis(), outcome.is_ok());
+            outcome
+        };
+        let outcome = if parallel && method == "text" {
+            // join! polls both futures. prepare_mode and prepare_ocr_vision
+            // execute their CPU work via spawn_blocking. No extra Qwen call.
+            let (result, (ocr, vision)) = tokio::join!(branch, pdf_input::prepare_ocr_vision(bytes.clone(), id));
+            cached_ocr = Some(ocr);
+            cached_vision = Some(vision);
+            result
+        } else { branch.await };
         match outcome {
             Ok(fields) => { results.push((method.to_owned(), fields)); }
             Err(e) => { errors.insert(method.to_owned(), json!(format!("{e:#}"))); }
         }
-        println!("[COMBO DONE] id={id} method={method} elapsed_ms={} success={}", started.elapsed().as_millis(), !errors.contains_key(method));
     }
     // Regex is exactly one vote. Prefer native text; on a scan use OCR text.
     // Never count regex(text) and regex(ocr) as two votes.
+    let regex_started = Instant::now();
     if let Some(text) = native_text.as_deref().or(ocr_text.as_deref()) {
-        let mut fields = if full { combo::extract_full(text) } else { combo::extract(text) };
-        if let Some(m) = fields.as_object_mut() { m.retain(|k,_| requested.contains(k)); }
+        let fields = requested_regex(text, &requested);
         results.push(("regex".to_owned(), fields));
     } else { errors.insert("regex".into(), json!("no usable text")); }
-    let mut merged = combo::merge_requested(&results, &errors, &requested, |warning| {
+    println!("[COMBO REGEX] id={id} elapsed_ms={}", regex_started.elapsed().as_millis());
+    let mut merged = combo::merge_requested_context(&results, &errors, &requested, native_text.is_some(), |warning| {
         eprintln!("[COMBO WARNING] id={id} {warning}");
     });
     merged["_combo"]["regex_source"] = json!(if native_text.is_some() { "text" } else if ocr_text.is_some() { "ocr" } else { "none" });
@@ -220,6 +270,7 @@ async fn combo_inference(c: &reqwest::Client, base: &str, text_model: &str, r: &
             merged["_combo"]["decision"] = json!("accepted_with_warnings");
         }
     }
+    println!("[COMBO PIPELINE DONE] id={id} mode={execution_mode} elapsed_ms={}", wall.elapsed().as_millis());
     println!("[COMBO RESULT] id={id} {}", serde_json::to_string(&merged)?);
     Ok(json!({"message":{"content":serde_json::to_string(&merged)?},"prompt_eval_count":prompt_tokens,"eval_count":completion_tokens,"done":true,"done_reason":"stop"}))
 }
@@ -270,6 +321,40 @@ async fn chat(c: &reqwest::Client, base: &str, text_model: &str, r: &AiRequest, 
     Ok(v)
 }
 
+// Shared transport-independent request handler. RabbitMQ and direct tests
+// execute the same protobuf decoding, validation, inference and response code.
+async fn handle_ai_request(client: &reqwest::Client, base: &str, text_model: &str,
+                           id: &str, body: &[u8], start: Instant) -> AiResponse {
+    let mut r = AiResponse { request_id: id.to_owned(), ..Default::default() };
+    match AiRequest::decode(body) {
+        Err(_) => { r.error = Some("invalid protobuf".into()); }
+        Ok(req) => {
+            if req.request_id != id || req.prompt.is_empty() {
+                r.error = Some("invalid request".into());
+            } else {
+                match inference(client, base, text_model, req, id).await {
+                    Ok(v) => {
+                        r.success = true;
+                        r.content = v["message"]["content"].as_str().unwrap_or_default().into();
+                        r.prompt_tokens = v["prompt_eval_count"].as_u64().unwrap_or(0);
+                        r.completion_tokens = v["eval_count"].as_u64().unwrap_or(0);
+                    }
+                    Err(e) => {
+                        r.error = Some(format!("AI preparation/inference failed: {e:#}"));
+                        r.retryable = true;
+                    }
+                }
+            }
+        }
+    }
+    r.duration_ms = start.elapsed().as_millis() as u64;
+    if let Some(error) = &r.error {
+        eprintln!("[AI ERROR] id={id} elapsed_ms={} {error}", r.duration_ms);
+    }
+    println!("[AI DONE] id={id} success={} elapsed_ms={}", r.success, r.duration_ms);
+    r
+}
+
 async fn run(client: &reqwest::Client, base: &str, text_model: &str) -> Result<()> {
     let conn = connect().await?;
     let ch = conn.create_channel().await?;
@@ -290,33 +375,7 @@ async fn run(client: &reqwest::Client, base: &str, text_model: &str) -> Result<(
         };
         let start = Instant::now();
         println!("[AI RECEIVED] id={id} bytes={} redelivered={}", d.data.len(), d.redelivered);
-        let mut r = AiResponse { request_id: id.clone(), ..Default::default() };
-        match AiRequest::decode(d.data.as_slice()) {
-            Err(_) => { r.error = Some("invalid protobuf".into()); }
-            Ok(req) => {
-                if req.request_id != id || req.prompt.is_empty() {
-                    r.error = Some("invalid request".into());
-                } else {
-                    match inference(client, base, text_model, req, &id).await {
-                        Ok(v) => {
-                            r.success = true;
-                            r.content = v["message"]["content"].as_str().unwrap_or_default().into();
-                            r.prompt_tokens = v["prompt_eval_count"].as_u64().unwrap_or(0);
-                            r.completion_tokens = v["eval_count"].as_u64().unwrap_or(0);
-                        }
-                        Err(e) => {
-                            r.error = Some(format!("AI preparation/inference failed: {e:#}"));
-                            r.retryable = true;
-                        }
-                    }
-                }
-            }
-        }
-        r.duration_ms = start.elapsed().as_millis() as u64;
-        if let Some(error) = &r.error {
-            eprintln!("[AI ERROR] id={id} elapsed_ms={} {error}", r.duration_ms);
-        }
-        println!("[AI DONE] id={id} success={} elapsed_ms={}", r.success, r.duration_ms);
+        let r = handle_ai_request(client, base, text_model, &id, &d.data, start).await;
         send(&p, AR, "AiResponse", &id, &r.encode_to_vec()).await
             .with_context(|| format!("AI response publish failed id={id}"))?;
         println!("[AMQP PUBLISHED] id={id} queue={AR} confirmed=true");
@@ -326,3 +385,6 @@ async fn run(client: &reqwest::Client, base: &str, text_model: &str) -> Result<(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod pdf_live_tests;

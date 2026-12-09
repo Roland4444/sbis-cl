@@ -1,0 +1,397 @@
+{
+  "type": "object",
+  "properties": {
+    "document_type": {
+      "type": "string",
+      "enum": [
+        "invoice",
+        "unsupported",
+        "unknown"
+      ]
+    },
+    "invoice_number": {
+      "anyOf": [
+        {
+          "type": "string",
+          "maxLength": 64
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "invoice_date": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "supplier_inn": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^([0-9]{10}|[0-9]{12})$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "payer_inn": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^([0-9]{10}|[0-9]{12})$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "amount_rub": {
+      "anyOf": [
+        {
+          "type": "string",
+          "maxLength": 32
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Сумма из строки Всего к оплате, в рублях как напечатана. Например 12 996,60. Без пересчета в копейки и без валютных обозначений."
+    },
+    "currency": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "RUB"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "supplier_kpp": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9]{9}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "supplier_account": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^([0-24-9][0-9]{19}|3[1-9][0-9]{18}|30[02-9][0-9]{17})$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "supplier_bik": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9]{9}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "supplier_corr_account": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^301[0-9]{17}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "supplier_bank": {
+      "anyOf": [
+        {
+          "type": "string",
+          "maxLength": 128
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "payment_purpose": {
+      "anyOf": [
+        {
+          "type": "string",
+          "maxLength": 320
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "payment_description": {
+      "anyOf": [
+        {
+          "type": "string",
+          "maxLength": 320
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "stated_contract_number": {
+      "anyOf": [
+        {
+          "type": "string",
+          "maxLength": 64
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "stated_contract_date": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "cost_article": {
+      "anyOf": [
+        {
+          "type": "string",
+          "maxLength": 80
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "handwritten_note": {
+      "anyOf": [
+        {
+          "type": "string",
+          "maxLength": 160
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "supplier_name": {
+      "anyOf": [
+        {
+          "type": "string",
+          "maxLength": 240
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Полное наименование поставщика или ФИО ИП как в документе."
+    },
+    "payer_name": {
+      "anyOf": [
+        {
+          "type": "string",
+          "maxLength": 240
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Наименование покупателя/плательщика как в документе."
+    },
+    "payer_kpp": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9]{9}$"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "КПП покупателя, ровно 9 цифр, не КПП поставщика."
+    },
+    "payer_account": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9]{20}$"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Расчетный счет покупателя (не поставщика)."
+    },
+    "payer_bik": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9]{9}$"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "БИК банка покупателя."
+    },
+    "payer_corr_account": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^301[0-9]{17}$"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Корреспондентский счет банка покупателя."
+    },
+    "payer_bank": {
+      "anyOf": [
+        {
+          "type": "string",
+          "maxLength": 160
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Наименование банка покупателя."
+    },
+    "supplier_address": {
+      "anyOf": [
+        {
+          "type": "string",
+          "maxLength": 240
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Адрес поставщика."
+    },
+    "payer_address": {
+      "anyOf": [
+        {
+          "type": "string",
+          "maxLength": 240
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Адрес покупателя."
+    },
+    "net_amount_rub": {
+      "anyOf": [
+        {
+          "type": "string",
+          "maxLength": 32
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Итоговая сумма без НДС, только если прямо указана. Строка в рублях."
+    },
+    "vat_amount_rub": {
+      "anyOf": [
+        {
+          "type": "string",
+          "maxLength": 32
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Общая сумма НДС, только явно указанная. Ноль допустим. Не рассчитывать."
+    },
+    "vat_rate": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^([0-9]{1,2}([.,][0-9]{1,2})?%|mixed)$"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Явно указанная ставка НДС, например 22% или 0%. При нескольких ставках — mixed. Без НДС не означает 0%."
+    },
+    "vat_status": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "taxable",
+            "exempt",
+            "mixed"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "taxable — облагается, exempt — без НДС/не облагается, mixed — явно разные режимы."
+    }
+  },
+  "required": [
+    "document_type",
+    "invoice_number",
+    "invoice_date",
+    "supplier_inn",
+    "payer_inn",
+    "amount_rub",
+    "currency",
+    "supplier_kpp",
+    "supplier_account",
+    "supplier_bik",
+    "supplier_corr_account",
+    "supplier_bank",
+    "payment_purpose",
+    "payment_description",
+    "stated_contract_number",
+    "stated_contract_date",
+    "cost_article",
+    "handwritten_note",
+    "supplier_name",
+    "payer_name",
+    "payer_kpp",
+    "payer_account",
+    "payer_bik",
+    "payer_corr_account",
+    "payer_bank",
+    "supplier_address",
+    "payer_address",
+    "net_amount_rub",
+    "vat_amount_rub",
+    "vat_rate",
+    "vat_status"
+  ],
+  "additionalProperties": false
+}

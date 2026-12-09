@@ -2,7 +2,7 @@
 use crate::local_ocr;
 use anyhow::{bail, ensure, Context, Result};
 use image::{codecs::png::PngEncoder, ExtendedColorType, ImageEncoder};
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Instant};
 
 pub struct PreparedPdf {
     pub text: Option<String>,
@@ -36,7 +36,69 @@ fn usable_text(text: &str) -> bool {
     count >= 80 && invalid.saturating_mul(20) <= count
 }
 
+// Cache compressed PNGs only; OCR keeps its existing bounded streaming queue.
+// A cache overflow never changes the OCR result.
+#[derive(Default)]
+struct VisionCache {
+    images: Vec<Vec<u8>>,
+    bytes: usize,
+    overflow: bool,
+}
+impl VisionCache {
+    fn remember(&mut self, png: &[u8]) {
+        if self.overflow { return; }
+        if png.len() > MAX_IMAGE_BYTES.saturating_sub(self.bytes) {
+            self.images.clear();
+            self.bytes = 0;
+            self.overflow = true;
+            return;
+        }
+        self.bytes += png.len();
+        self.images.push(png.to_vec());
+    }
+}
+
+/// Prepare OCR and VISION together on a blocking worker, using exactly the
+/// same rendering parameters as the individual methods. An OCR failure must
+/// not suppress VISION; use its original independent preparation as fallback.
+pub async fn prepare_ocr_vision(bytes: Vec<u8>, id: &str) -> (Result<PreparedPdf>, Result<PreparedPdf>) {
+    let id = id.to_owned();
+    if bytes.is_empty() || bytes.len() > MAX_PDF || !bytes.starts_with(b"%PDF-") {
+        return (Err(anyhow::anyhow!("invalid/oversize PDF")), Err(anyhow::anyhow!("invalid/oversize PDF")));
+    }
+    let task = tokio::task::spawn_blocking(move || {
+        let started = Instant::now();
+        let mut cache = VisionCache::default();
+        let ocr = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            prepare_sync_cached(bytes.clone(), "ocr", Some(&mut cache))
+        })).map_err(|_| anyhow::anyhow!("OCR preparation panicked; manual review")).and_then(|r| r);
+        println!("[COMBO PREP] id={id} method=ocr elapsed_ms={} success={}", started.elapsed().as_millis(), ocr.is_ok());
+        let vision_started = Instant::now();
+        let vision = if ocr.is_ok() && !cache.overflow && !cache.images.is_empty() {
+            println!("[VISION CACHE] id={id} reused_pages={} bytes={}", cache.images.len(), cache.bytes);
+            Ok(PreparedPdf { text: None, images: cache.images, native_missing_pages: vec![] })
+        } else {
+            // Free retained pages before re-rendering. Preserve the independent
+            // VISION result even when OCR errors or the cache overflows.
+            println!("[VISION CACHE] id={id} fallback=true overflow={}", cache.overflow);
+            drop(cache);
+            std::panic::catch_unwind(|| prepare_sync(bytes, "vision"))
+                .map_err(|_| anyhow::anyhow!("VISION preparation panicked; manual review")).and_then(|r| r)
+        };
+        println!("[COMBO PREP] id={id} method=vision elapsed_ms={} success={} (shared render included in OCR preparation)", vision_started.elapsed().as_millis(), vision.is_ok());
+        (ocr, vision)
+    }).await;
+    match task {
+        Ok(pair) => pair,
+        Err(e) => (Err(anyhow::anyhow!("OCR preparation task failed: {e}")), Err(anyhow::anyhow!("VISION preparation task failed: {e}"))),
+    }
+}
+
 fn prepare_sync(bytes: Vec<u8>, mode: &str) -> Result<PreparedPdf> {
+    prepare_sync_cached(bytes, mode, None)
+}
+
+fn prepare_sync_cached(bytes: Vec<u8>, mode: &str, mut vision_cache: Option<&mut VisionCache>) -> Result<PreparedPdf> {
     ensure!(matches!(mode, "auto" | "text" | "combo-text" | "ocr" | "vision"), "invalid OLLAMA_PDF_MODE");
     let pdf = hayro::hayro_syntax::Pdf::new(bytes.clone())
         .map_err(|e| anyhow::anyhow!("Hayro PDF parse failed: {e:?}"))?;
@@ -69,6 +131,7 @@ fn prepare_sync(bytes: Vec<u8>, mode: &str) -> Result<PreparedPdf> {
         ..Default::default()
     };
     let render_page = |index: usize| -> Result<Vec<u8>> {
+        let render_started = Instant::now();
         let page = pdf.pages().iter().nth(index).context("PDF page not found")?;
         let (width, height) = page.render_dimensions();
         let longest = (width as f64).max(height as f64);
@@ -87,6 +150,7 @@ fn prepare_sync(bytes: Vec<u8>, mode: &str) -> Result<PreparedPdf> {
             ExtendedColorType::Rgba8,
         ).context("PNG encoding failed")?;
         ensure!(png.len() <= MAX_IMAGE_BYTES, "rendered page too large");
+        println!("[PDF RENDER] method={mode} page={} elapsed_ms={} png_bytes={}", index+1, render_started.elapsed().as_millis(), png.len());
         Ok(png)
     };
 
@@ -108,15 +172,19 @@ fn prepare_sync(bytes: Vec<u8>, mode: &str) -> Result<PreparedPdf> {
         .parse::<usize>().context("invalid OCR_WORKERS")?;
     ensure!((1..=16).contains(&workers), "OCR_WORKERS must be 1..16");
     println!("[PDF] {total} page(s), {} need local OCR", missing.len());
+    let ocr_started = Instant::now();
     let pages = local_ocr::recognize_stream(
         missing.len(), &model_dir, workers, None,
         |emit| {
             for (relative, &original) in missing.iter().enumerate() {
-                emit(relative, render_page(original)?)?;
+                let png = render_page(original)?;
+                if let Some(cache) = vision_cache.as_deref_mut() { cache.remember(&png); }
+                emit(relative, png)?;
             }
             Ok(())
         },
     )?;
+    println!("[OCR PIPELINE] elapsed_ms={} (model load, rendering, recognition, worker joins)", ocr_started.elapsed().as_millis());
     for (index, page) in missing.into_iter().zip(pages) {
         // Never silently omit a failed or empty OCR page.
         ensure!(!page.text.trim().is_empty(), "OCR page {} empty; manual review", index + 1);
@@ -156,6 +224,23 @@ mod tests {
         assert!(super::prepare(vec![1,2,3]).await.is_err());
     }
     #[test]
+    fn v063_vision_cache_limit_and_order() {
+        let mut cache = super::VisionCache::default();
+        cache.remember(&[1,2]);
+        cache.remember(&[3]);
+        assert_eq!(cache.images, vec![vec![1,2],vec![3]]);
+        assert_eq!(cache.bytes, 3);
+        cache.remember(&vec![0; super::MAX_IMAGE_BYTES]);
+        assert!(cache.overflow && cache.images.is_empty());
+        cache.remember(&[4]);
+        assert!(cache.images.is_empty());
+    }
+    #[tokio::test]
+    async fn v063_pair_rejects_bad_pdf() {
+        let (ocr, vision) = super::prepare_ocr_vision(vec![1,2,3], "bad-pdf").await;
+        assert!(ocr.is_err() && vision.is_err());
+    }
+    #[test]
     fn text_heuristic() {
         assert!(!super::usable_text("123"));
         assert!(super::usable_text(&"Счет на оплату. Поставщик. Покупатель. Сумма. ".repeat(5)));
@@ -181,4 +266,5 @@ mod tests {
         let result=super::finish_text(vec!["first".into(),"second".into()]).unwrap();
         assert_eq!(result.text.unwrap(),"--- PAGE 1 ---\nfirst\n\n--- PAGE 2 ---\nsecond");
     }
+
 }

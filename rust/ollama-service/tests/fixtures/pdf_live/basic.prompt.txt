@@ -1,0 +1,1 @@
+Extract one logical invoice. Expected payer INN from package: NIL; expected counterparty INN: NIL. These are cross-check hints, not authority to replace absent document values. Return JSON only.
