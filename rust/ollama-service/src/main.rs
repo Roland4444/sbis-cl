@@ -7,6 +7,23 @@ use prost::Message;
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 mod combo;
+mod contract_chunk;
+
+// Shared inference policy. Invoice/vision settings remain unchanged.
+const INVOICE_NUM_CTX: u32 = 8_192;
+const CONTRACT_NUM_CTX: u32 = 21_000;
+const INVOICE_NUM_PREDICT: u32 = 2_048;
+const CONTRACT_NUM_PREDICT: u32 = 2_048;
+const CONTRACT_CHUNK_NUM_PREDICT: u32 = 2_048;
+const OLLAMA_REPEAT_PENALTY: f64 = 1.15;
+const OLLAMA_REPEAT_LAST_N: u32 = 128;
+const OLLAMA_DEFAULT_TIMEOUT: u32 = 180;
+const OLLAMA_MIN_TIMEOUT: u32 = 5;
+const OLLAMA_MAX_TIMEOUT: u32 = 600;
+const CONTRACT_REQUEST_PREFIX: &str = "contract-probe-";
+const CONTRACT_CHUNK_REQUEST_MARKER: &str = "-chunk-";
+const CONTRACT_TOTAL_TIMEOUT_MAX: u32 = 7_200;
+const SERVICE_BUILD_TAG: &str = "v0.6.4-contract-chunks-early-stop-5";
 
 // Print only service configuration; never dump the whole process environment.
 fn log_env(name: &str, default: Option<&str>) {
@@ -72,6 +89,8 @@ fn main() -> Result<()> {
 #[tokio::main]
 async fn start_service() -> Result<()> {
     println!("[START] ollama-service {} cwd={:?}", env!("CARGO_PKG_VERSION"), std::env::current_dir()?);
+    println!("[BUILD] tag={SERVICE_BUILD_TAG} pid={} exe={:?}",
+        std::process::id(), std::env::current_exe()?);
     log_endpoint("AMQP_URL", None);
     log_endpoint("OLLAMA_URL", Some("http://127.0.0.1:11434"));
     log_env("OLLAMA_MODEL", Some("qwen3:4b-instruct"));
@@ -81,7 +100,8 @@ async fn start_service() -> Result<()> {
     log_env("OCR_WORKERS", Some("2"));
     log_env("COMBO_EXECUTION_MODE", Some("sequential"));
     combo_execution_mode()?;
-    println!("[CONFIG] think=false stream=false num_ctx=8192 num_predict=2048 repeat_penalty=1.15 repeat_last_n=128");
+    println!("[CONFIG] think=false stream=false invoice_num_ctx={INVOICE_NUM_CTX} contract_num_ctx={CONTRACT_NUM_CTX} invoice_num_predict={INVOICE_NUM_PREDICT} contract_num_predict={CONTRACT_NUM_PREDICT} chunk_num_predict={CONTRACT_CHUNK_NUM_PREDICT} repeat_penalty={OLLAMA_REPEAT_PENALTY} repeat_last_n={OLLAMA_REPEAT_LAST_N}");
+    contract_chunk::log_config();
     println!("[CONFIG] request_queue={AQ} response_queue={AR} prefetch=1");
     let base = std::env::var("OLLAMA_URL")
         .unwrap_or_else(|_| "http://127.0.0.1:11434".into());
@@ -109,6 +129,23 @@ async fn start_service() -> Result<()> {
 
 async fn inference(c: &reqwest::Client, base: &str, text_model: &str, r: AiRequest, id: &str) -> Result<Value> {
     ensure!(r.request_id == id && !r.prompt.is_empty(), "invalid request");
+    // Contract probes carry full text. Never fall through to invoice/vision
+    // routes if a contract request has incompatible fields.
+    if id.starts_with(CONTRACT_REQUEST_PREFIX) {
+        println!("[CONTRACT ROUTE] build={SERVICE_BUILD_TAG} pid={} id={id} prompt_chars={} document_content_bytes={:?} images={}",
+            std::process::id(), r.prompt.chars().count(),
+            r.document_content.as_ref().map(Vec::len), r.images.len());
+        ensure!(r.document_content.is_none() && r.images.is_empty(),
+            "[CONTRACT REVIEW] contract text route requires no document_content or images");
+        ensure!(!id.contains(CONTRACT_CHUNK_REQUEST_MARKER),
+            "[CONTRACT REVIEW] chunk IDs are internal to the service");
+        let seconds = r.timeout_seconds.unwrap_or(OLLAMA_DEFAULT_TIMEOUT)
+            .clamp(OLLAMA_MIN_TIMEOUT, CONTRACT_TOTAL_TIMEOUT_MAX);
+        return tokio::time::timeout(
+            Duration::from_secs(u64::from(seconds)),
+            contract_chunk::recognize(c, base, text_model, &r, id),
+        ).await.context("contract total request timeout")?;
+    }
     let mode = std::env::var("OLLAMA_PDF_MODE").unwrap_or_else(|_| "auto".into());
     if mode == "combo" && r.document_content.is_some() {
         let timeout = Duration::from_secs(r.timeout_seconds.unwrap_or(180).clamp(5,600) as u64);
@@ -275,10 +312,33 @@ async fn combo_inference(c: &reqwest::Client, base: &str, text_model: &str, r: &
     Ok(json!({"message":{"content":serde_json::to_string(&merged)?},"prompt_eval_count":prompt_tokens,"eval_count":completion_tokens,"done":true,"done_reason":"stop"}))
 }
 
-async fn chat(c: &reqwest::Client, base: &str, text_model: &str, r: &AiRequest, id: &str, prompt: String, images: Vec<Vec<u8>>) -> Result<Value> {
+async fn chat(
+    c: &reqwest::Client,
+    base: &str,
+    text_model: &str,
+    r: &AiRequest,
+    id: &str,
+    prompt: String,
+    images: Vec<Vec<u8>>,
+) -> Result<Value> {
     let prompt_chars = prompt.chars().count();
     let system_chars = r.system_prompt.chars().count();
     let image_count = images.len();
+    let schema_chars = r.json_schema.as_ref().map_or(0, |s| s.chars().count());
+    let is_contract = id.starts_with(CONTRACT_REQUEST_PREFIX);
+    let is_chunk = is_contract && id.contains(CONTRACT_CHUNK_REQUEST_MARKER);
+    if is_contract {
+        ensure!(images.is_empty(), "[CONTRACT REVIEW] contract text chat does not accept images");
+        contract_chunk::validate_chat_prompt(&prompt, is_chunk)?;
+    }
+    let (num_ctx, num_predict) = if is_chunk {
+        (CONTRACT_NUM_CTX, CONTRACT_CHUNK_NUM_PREDICT)
+    } else if is_contract {
+        (CONTRACT_NUM_CTX, CONTRACT_NUM_PREDICT)
+    } else {
+        (INVOICE_NUM_CTX, INVOICE_NUM_PREDICT)
+    };
+    let document_mode = if is_chunk { "CONTRACT_CHUNK" } else if is_contract { "CONTRACT" } else { "INVOICE" };
     let mut user = json!({"role":"user","content":prompt});
     if !images.is_empty() {
         user["images"] = json!(images.iter().map(|b| STANDARD.encode(b)).collect::<Vec<_>>());
@@ -288,32 +348,42 @@ async fn chat(c: &reqwest::Client, base: &str, text_model: &str, r: &AiRequest, 
     } else {
         std::env::var("OLLAMA_VISION_MODEL").unwrap_or_else(|_| "qwen3-vl:4b-instruct".into())
     };
-    let timeout_secs = r.timeout_seconds.unwrap_or(180).clamp(5, 600) as u64;
-    let schema_chars = r.json_schema.as_ref().map_or(0, |s| s.chars().count());
-    let mut payload = json!({"model":inference_model,"think":false,"stream":false,
-        "messages":[{"role":"system","content":r.system_prompt},user],
-        "options":{"temperature":r.temperature.unwrap_or(0.0),"num_ctx":8192,"num_predict":2048,"repeat_penalty":1.15,"repeat_last_n":128}});
+    let timeout_secs = r.timeout_seconds.unwrap_or(OLLAMA_DEFAULT_TIMEOUT)
+        .clamp(OLLAMA_MIN_TIMEOUT, OLLAMA_MAX_TIMEOUT) as u64;
+    let mut payload = json!({
+        "model": inference_model, "think": false, "stream": false,
+        "messages": [{"role":"system","content":r.system_prompt},user],
+        "options": {
+            "temperature": r.temperature.unwrap_or(0.0),
+            "num_ctx": num_ctx, "num_predict": num_predict,
+            "repeat_penalty": OLLAMA_REPEAT_PENALTY, "repeat_last_n": OLLAMA_REPEAT_LAST_N
+        }
+    });
     if let Some(schema) = &r.json_schema {
         payload["format"] = serde_json::from_str(schema).context("invalid request JSON Schema")?;
     }
-    println!("[OLLAMA START] id={id} model={} timeout_s={timeout_secs} prompt_chars={prompt_chars} system_chars={system_chars} schema_chars={schema_chars} images={image_count} think=false num_ctx=8192 num_predict=2048 repeat_penalty=1.15 repeat_last_n=128", payload["model"]);
+    println!("[OLLAMA START] id={id} mode={document_mode} model={} timeout_s={timeout_secs} prompt_chars={prompt_chars} system_chars={system_chars} schema_chars={schema_chars} images={image_count} think=false num_ctx={num_ctx} num_predict={num_predict} repeat_penalty={OLLAMA_REPEAT_PENALTY} repeat_last_n={OLLAMA_REPEAT_LAST_N}", payload["model"]);
     let http_start = Instant::now();
     let response = c.post(format!("{}/api/chat", base.trim_end_matches('/')))
         .timeout(Duration::from_secs(timeout_secs))
-        .json(&payload)
-        .send().await
+        .json(&payload).send().await
         .with_context(|| format!("Ollama transport error after {} ms", http_start.elapsed().as_millis()))?;
-    println!("[OLLAMA HTTP] id={id} status={} elapsed_ms={}", response.status(), http_start.elapsed().as_millis());
-    let v: Value = response.error_for_status()
-        .context("Ollama returned HTTP error; verify model/vision configuration")?
-        .json().await.context("invalid Ollama JSON response")?;
-    let content = v.pointer("/message/content").and_then(Value::as_str)
-        .context("missing model content")?;
-    println!("[OLLAMA DONE] id={id} elapsed_ms={} prompt_tokens={} completion_tokens={} done={} done_reason={}",
-        http_start.elapsed().as_millis(),
-        v["prompt_eval_count"].as_u64().unwrap_or(0),
-        v["eval_count"].as_u64().unwrap_or(0),
-        v["done"], v["done_reason"]);
+    let status = response.status();
+    println!("[OLLAMA HTTP] id={id} status={status} elapsed_ms={}", http_start.elapsed().as_millis());
+    if !status.is_success() {
+        let error_body = response.text().await.unwrap_or_else(|_| "Unable to read Ollama error body".to_owned());
+        eprintln!("[OLLAMA ERROR] id={id} mode={document_mode} status={status} num_ctx={num_ctx} prompt_chars={prompt_chars} elapsed_ms={} body={error_body}", http_start.elapsed().as_millis());
+        anyhow::bail!("Ollama HTTP error: status={status}; num_ctx={num_ctx}; body={error_body}");
+    }
+    let v: Value = response.json().await.context("invalid Ollama JSON response")?;
+    let content = v.pointer("/message/content").and_then(Value::as_str).context("missing model content")?;
+    let prompt_tokens = v["prompt_eval_count"].as_u64().unwrap_or(0);
+    let completion_tokens = v["eval_count"].as_u64().unwrap_or(0);
+    let total_tokens = prompt_tokens.saturating_add(completion_tokens);
+    let remaining_tokens = (num_ctx as u64).saturating_sub(total_tokens);
+    let context_usage = total_tokens as f64 / num_ctx as f64 * 100.0;
+    println!("[OLLAMA DONE] id={id} mode={document_mode} elapsed_ms={} prompt_tokens={prompt_tokens} completion_tokens={completion_tokens} total_tokens={total_tokens} num_ctx={num_ctx} remaining_tokens={remaining_tokens} context_usage={context_usage:.2}% done={} done_reason={}",
+        http_start.elapsed().as_millis(), v["done"], v["done_reason"]);
     println!("[OLLAMA RESULT] id={id}\n{content}\n[OLLAMA RESULT END] id={id}");
     ensure!(v["done"].as_bool() == Some(true), "Ollama response did not complete");
     ensure!(v["done_reason"].as_str() != Some("length"), "Ollama generation reached token limit; result may be incomplete");
@@ -341,7 +411,7 @@ async fn handle_ai_request(client: &reqwest::Client, base: &str, text_model: &st
                     }
                     Err(e) => {
                         r.error = Some(format!("AI preparation/inference failed: {e:#}"));
-                        r.retryable = true;
+                        r.retryable = !(id.starts_with(CONTRACT_REQUEST_PREFIX) && format!("{e:#}").contains("[CONTRACT REVIEW]"));
                     }
                 }
             }
@@ -361,8 +431,9 @@ async fn run(client: &reqwest::Client, base: &str, text_model: &str) -> Result<(
     topology(&ch).await?;
     let p = publisher(&conn).await?;
     ch.basic_qos(1, BasicQosOptions::default()).await?;
-    let mut c = ch.basic_consume(AQ, "ollama-test", BasicConsumeOptions::default(), FieldTable::default()).await?;
-    println!("ollama-service listening on {AQ}");
+    let consumer_tag = format!("ollama-test-{}", std::process::id());
+    let mut c = ch.basic_consume(AQ, &consumer_tag, BasicConsumeOptions::default(), FieldTable::default()).await?;
+    println!("ollama-service listening on {AQ} consumer={consumer_tag} build={SERVICE_BUILD_TAG}");
     while let Some(d) = c.next().await {
         let d = d?;
         let id = match request_meta(&d, "AiRequest", AR) {
@@ -388,3 +459,6 @@ async fn run(client: &reqwest::Client, base: &str, text_model: &str) -> Result<(
 
 #[cfg(test)]
 mod pdf_live_tests;
+
+#[cfg(test)]
+mod contract_route_tests;

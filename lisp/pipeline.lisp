@@ -509,7 +509,7 @@
                             (setf jobs (append ids jobs))))))
                 (error (e) (push (list g (princ-to-string e)) errors)
                   (format *error-output* "~&Archive ~A failed: ~A~%" g e))))))))
-    (list :jobs (remove-duplicates jobs :test #'equal) :found (nreverse found)
+    (list :jobs (remove-duplicates jobs :test #'equal) :found (reverse found)
           :missing (and guids-p (set-difference wanted found :test #'equal)) :pairs pairs :errors (nreverse errors))))
 (defun all-job-ids ()
   (let ((root (spool-path "jobs/")))
@@ -518,6 +518,130 @@
             when (and (safe-id-p id) (state-read id)) collect id))))
 (defun response-files (kind req)
   (sort (directory (spool-path (format nil "responses/~A/~A-*.pb" kind req))) #'string< :key #'namestring))
+;; Narrow recovery for native-text invoices where the payer's INN is absent
+;; and COMBO has confused the two parties. The SBIS envelope is not a vote.
+(defun invoice-role-name-key (value)
+  (let ((s (nonblank value)))
+    (when s
+      (let* ((upper (string-upcase s))
+             (short (cl-ppcre:regex-replace-all "ОБЩЕСТВО\\s+С\\s+ОГРАНИЧЕННОЙ\\s+ОТВЕТСТВЕННОСТЬЮ" upper "ООО")))
+        (remove-if-not #'alphanumericp short)))))
+
+(defun invoice-native-role-proof-p (text own-name supplier-name own-inn supplier-inn)
+  "Conservative exact-name role proof. No fuzzy matching, OCR or invented INNs."
+  (let ((own-key (invoice-role-name-key own-name))
+        (supplier-key (invoice-role-name-key supplier-name))
+        (payer-lines nil) (supplier-lines nil) (labeled-inns nil))
+    (unless (and (nonblank text) (<= (length text) 120000)
+                 (nonblank own-key) (nonblank supplier-key)
+                 (not (equal own-key supplier-key)))
+      (return-from invoice-native-role-proof-p nil))
+    ;; Do not change any explicitly printed payer INN in this recovery mode.
+    (when (cl-ppcre:scan (format nil "(?<![0-9])~A(?![0-9])" own-inn) text)
+      (return-from invoice-native-role-proof-p nil))
+    (cl-ppcre:do-register-groups (inn)
+        ("(?i)ИНН[ \\t]*[:№]?[ \\t]*([0-9]{10,12})(?![0-9])" text)
+      (push inn labeled-inns))
+    ;; All labeled INNs must be the manifest supplier. An unknown third-party
+    ;; INN, even elsewhere in the attachment, is a veto.
+    (unless (and labeled-inns (every (lambda (x) (equal x supplier-inn)) labeled-inns))
+      (return-from invoice-native-role-proof-p nil))
+    (let ((lines (cl-ppcre:split "\\r?\\n" text)) (previous-recipient nil))
+      (dolist (line lines)
+        (let ((s (nonblank line)))
+          (when s
+            (when previous-recipient
+              (push (invoice-role-name-key s) supplier-lines))
+            (setf previous-recipient nil)
+            (cl-ppcre:register-groups-bind (name)
+                ("(?i)^\\s*(?:плательщик|покупатель|заказчик)\\s*:\\s*(.+?)\\s*$" s)
+              (push (invoice-role-name-key name) payer-lines))
+            ;; Exact company heading is corroborating evidence, but an explicit
+            ;; recipient/supplier label is required as well.
+            (when (cl-ppcre:scan "(?i)^\\s*(?:получатель|поставщик|продавец)(?:\\s*:)?\\s*$" s)
+              (setf previous-recipient t))
+            ;; Table layouts can place the bank account to the right of the role.
+            (when (cl-ppcre:scan "(?i)^\\s*получатель\\s{2,}сч\\s*№\\s*[0-9]{20}\\s*$" s)
+              (setf previous-recipient t))
+            (cl-ppcre:register-groups-bind (name)
+                ("(?i)^\\s*(?:получатель|поставщик|продавец)\\s*:\\s*(.+?)\\s*$" s)
+              (push (invoice-role-name-key name) supplier-lines))))))
+    (and payer-lines supplier-lines
+         (every (lambda (x) (equal x own-key)) payer-lines)
+         (every (lambda (x) (equal x supplier-key)) supplier-lines))))
+
+(defun invoice-role-core-agreement-p (raw methods)
+  ;; Require two independent model methods on every essential non-party field.
+  (labels ((normalized (key v)
+             (cond ((equal key "amount_rub") (ai-amount-minor v))
+                   ((equal key "invoice_date") (date-iso v))
+                   (t (nonblank v)))))
+    (and (equal (jget raw "currency") "RUB")
+         (every (lambda (key)
+                  (let ((v (normalized key (jget raw key))))
+                    (and v (>= (count-if (lambda (m) (equal v (normalized key (jget m key)))) methods) 2))))
+                '("invoice_number" "invoice_date" "amount_rub" "currency")))))
+
+(defun recover-invoice-party-roles (raw meta text)
+  "Return a NEW candidate and a reason, or NIL. Never mutate the raw AI result.
+   Only repair the missing/duplicated payer case; leave other conflicts for review."
+  (let* ((combo (jget raw "_combo")) (unresolved (jget combo "unresolved"))
+         (own (jget meta "own_inn")) (other (jget meta "counterparty_inn"))
+         (payer (jget raw "payer_inn")) (supplier (jget raw "supplier_inn"))
+         (methods (mapcar (lambda (name) (jpath combo "methods" name)) '("text" "ocr" "vision"))))
+    (unless (and (equal (jget raw "document_type") "unknown")
+                 (equal (jget combo "classification") "invoice")
+                 (equal (jget combo "decision") "manual_review")
+                 (equal (jget combo "regex_source") "text")
+                 (member (jget combo "regex_conflict_veto") '(nil :false))
+                 (let ((e (jget combo "errors"))) (or (null e) (and (hash-table-p e) (zerop (hash-table-count e)))))
+                 (listp unresolved) (member "payer_inn" unresolved :test #'equal)
+                 (every (lambda (k) (member k '("payer_inn" "supplier_inn") :test #'equal)) unresolved)
+                 (inn-valid-p own) (inn-valid-p other) (not (equal own other))
+                 (equal supplier other) (or (null payer) (equal payer other))
+                 (every (lambda (m) (equal (jget m "document_type") "invoice")) methods)
+                 (>= (count other methods :key (lambda (m) (jget m "supplier_inn")) :test #'equal) 2)
+                 (every (lambda (m) (member (jget m "supplier_inn") (list nil other) :test #'equal)) methods)
+                 (every (lambda (m) (member (jget m "payer_inn") (list nil own other) :test #'equal)) methods)
+                 (invoice-role-core-agreement-p raw methods)
+                 (invoice-native-role-proof-p text (jget meta "own_name") (jget meta "counterparty_name") own other))
+      (return-from recover-invoice-party-roles nil))
+    (let ((candidate (copy-invoice-fields raw)))
+      (setf (gethash "document_type" candidate) "invoice"
+            (gethash "payer_inn" candidate) own
+            (gethash "payer_name" candidate) (jget meta "own_name")
+            (gethash "supplier_name" candidate) (jget meta "counterparty_name")
+            (gethash "amount_rub" candidate) (jget raw "amount_rub"))
+      ;; Existing strict validation still applies before the candidate can leave Lisp.
+      (validate-invoice-fields (normalize-ai-invoice candidate) meta)
+      (values candidate "native-text roles confirmed; missing payer INN recovered from SBIS manifest"))))
+
+(defun recover-invoice-job-roles (id raw meta attempt)
+  "Read original PDF, verify its digest and persist an audit before queueing."
+  (unless (and (eq *ai-policy* :test-create)
+               (equal (jget raw "document_type") "unknown")
+               (equal (jpath raw "_combo" "classification") "invoice")
+               (equal (jpath raw "_combo" "decision") "manual_review")
+               (member "payer_inn" (jpath raw "_combo" "unresolved") :test #'equal))
+    (return-from recover-invoice-job-roles nil))
+  (handler-case
+      (let* ((file (job-path id "original.pdf")) (bytes (read-octets file))
+             (digest (sha256 bytes)))
+        (unless (and (pdf-p bytes) (equal digest (jget meta "pdf_sha256")))
+          (error "Original PDF hash mismatch"))
+        (let ((text (uiop:run-program (list "timeout" "120s" "pdftotext" "-layout" "-enc" "UTF-8" (namestring (truename file)) "-")
+                                     :output :string :error-output *error-output* :external-format :utf-8)))
+          (multiple-value-bind (candidate reason) (recover-invoice-party-roles raw meta text)
+            (when candidate
+              (write-json (job-path id (format nil "review/auto-role-attempt-~D.json" attempt))
+                          (json-object "reason" reason "pdf_sha256" digest
+                                       "raw_payer_inn" (jget raw "payer_inn")
+                                       "raw_supplier_inn" (jget raw "supplier_inn")
+                                       "fields" candidate))
+              (format t "~&[INVOICE ROLE RECOVERY] id=~A ~A~%" id reason)
+              candidate))))
+    (error (e) (format *error-output* "~&[INVOICE ROLE REVIEW] id=~A ~A~%" id e) nil)))
+
 (defun apply-job-response (id)
   (let* ((state (state-read id)) (kind (pending-kind state)) (req (jget state "request_id")) (attempt (or (jget state "attempt") 1)))
     (when kind
@@ -534,11 +658,13 @@
                           ((not (every (lambda (x) (and (= (or (cdr (assoc 2 x)) 0) 1) (equal content (text-field x 3)))) responses))
                            (error "Conflicting AI responses"))
                           (t (write-text (job-path id "ai-result.json") content)
-                             (let ((fields (json-read content)))
+                             (let* ((raw (json-read content))
+                                    (meta (json-read (read-text (job-path id "metadata.json"))))
+                                    (fields (or (recover-invoice-job-roles id raw meta attempt) raw)))
                                (cond ((equal (jget fields "document_type") "unsupported") (state-set id "IGNORED" :request-id req :attempt attempt))
                                      ((not (equal (jget fields "document_type") "invoice")) (error "AI could not classify invoice"))
                                      ((eq *ai-policy* :review) (state-set id "MANUAL_REVIEW" :request-id req :attempt attempt :error "AI invoice requires review by policy"))
-                                     (t (queue-invoice id (json-read (read-text (job-path id "metadata.json"))) fields "ai" attempt)))))))
+                                     (t (queue-invoice id meta fields "ai" attempt)))))))
                   (let* ((r (first responses)) (status (text-field r 2)) (item (cdr (assoc 3 r))))
                     (unless (member status '("DRY_RUN" "CREATED" "EXISTING" "RECONCILE" "REJECTED" "RETRY_REQUIRED") :test #'equal) (error "Unknown Bitrix status"))
                     (unless (every (lambda (x) (or (and (equal status (text-field x 2)) (equal item (cdr (assoc 3 x))))
