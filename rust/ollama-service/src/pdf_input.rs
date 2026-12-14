@@ -217,6 +217,138 @@ fn finish_text(texts: Vec<String>) -> Result<PreparedPdf> {
     Ok(PreparedPdf { text: Some(text), images: vec![], native_missing_pages: vec![] })
 }
 
+
+/// Second pass for a scan only. Render the first page at up to 288 DPI and
+/// OCR two overlapping header regions, with long horizontal rules removed.
+/// No changes to the ordinary full-document OCR or the shared vision cache.
+pub struct BankHeaderOcr {
+    pub text: String,
+    pub engine: &'static str,
+}
+
+fn clean_header_rules(mut gray: image::GrayImage) -> image::GrayImage {
+    let (w,h) = gray.dimensions();
+    let mut mask = vec![false; (w as usize)*(h as usize)];
+    let min_run = (w/22).max(48);
+    for y in 0..h {
+        let mut x=0;
+        while x<w {
+            if gray.get_pixel(x,y)[0]>=160 { x+=1; continue; }
+            let start=x;
+            while x<w && gray.get_pixel(x,y)[0]<160 { x+=1; }
+            if x-start>=min_run {
+                for yy in y.saturating_sub(1)..(y+2).min(h) {
+                    let a=(yy*w+start.saturating_sub(1)) as usize;
+                    let b=(yy*w+(x+1).min(w)) as usize;
+                    mask[a..b].fill(true);
+                }
+            }
+        }
+    }
+    for (p,erase) in gray.pixels_mut().zip(mask) {
+        if erase { p[0]=255; }
+    }
+    gray
+}
+
+// Remove long vertical table rules without changing digits. This is used
+// only on the wider retry crop; keep the proven narrow crop unchanged.
+fn clean_vertical_rules(mut gray: image::GrayImage) -> image::GrayImage {
+    let (w,h)=gray.dimensions();
+    let min_run=(h/12).max(60);
+    let mut mask=vec![false;(w as usize)*(h as usize)];
+    for x in 0..w {
+        let mut y=0;
+        while y<h {
+            if gray.get_pixel(x,y)[0]>=160 {y+=1;continue;}
+            let start=y;
+            while y<h && gray.get_pixel(x,y)[0]<160 {y+=1;}
+            if y-start>=min_run {
+                for yy in start..y {mask[(yy*w+x) as usize]=true;}
+            }
+        }
+    }
+    for (p,erase) in gray.pixels_mut().zip(mask) {if erase {p[0]=255;}}
+    gray
+}
+
+fn bank_header_images(bytes: Vec<u8>) -> Result<Vec<Vec<u8>>> {
+    ensure!(!bytes.is_empty() && bytes.len()<=MAX_PDF && bytes.starts_with(b"%PDF-"),"invalid/oversize PDF");
+    let pdf=hayro::hayro_syntax::Pdf::new(bytes).map_err(|e|anyhow::anyhow!("Hayro PDF parse failed: {e:?}"))?;
+    ensure!(pdf.pages().len()>0 && pdf.pages().len()<=MAX_PAGES,"empty or >8-page PDF");
+    let page=pdf.pages().iter().next().context("missing first page")?;
+    let (w,h)=page.render_dimensions();
+    let longest=(w as f64).max(h as f64);
+    ensure!(longest.is_finite() && longest>0.0,"invalid page dimensions");
+    let scale=(4.0_f64.min(3600.0/longest)) as f32;
+    let cache=hayro::RenderCache::new();
+    let interpreter=hayro::hayro_interpret::InterpreterSettings::default();
+    let settings=hayro::RenderSettings { force_image_interpolation:false, ..Default::default() };
+    let pixmap=hayro::render(page,&cache,&interpreter,&settings,&hayro::PixmapSettings {
+        x_scale:scale,y_scale:scale,bg_color:hayro::vello_cpu::color::palette::css::WHITE,
+    });
+    let rgba=image::RgbaImage::from_raw(pixmap.width() as u32,pixmap.height() as u32,pixmap.data_as_u8_slice().to_vec()).context("invalid bank retry image")?;
+    let gray=image::DynamicImage::ImageRgba8(rgba).to_luma8();
+    let (w,h)=gray.dimensions();
+    ensure!(w>0 && h>0,"empty bank retry image");
+    let mut images=Vec::new();
+    // First crop avoids unrelated payer blocks; second handles right-hand cells.
+    for (i,(cw,ch)) in [((w*78/100).max(1),(h*20/100).max(1)),(w,(h*55/100).max(1))].into_iter().enumerate() {
+        let raw=image::imageops::crop_imm(&gray,0,0,cw,ch).to_image();
+        let crop=if i==0 {clean_header_rules(raw)} else {clean_vertical_rules(raw)};
+        let mut png=Vec::new();
+        PngEncoder::new(&mut png).write_image(crop.as_raw(),cw,ch,ExtendedColorType::L8).context("bank header PNG")?;
+        ensure!(png.len()<=MAX_IMAGE_BYTES,"bank header image too large");
+        images.push(png);
+    }
+    Ok(images)
+}
+
+async fn tesseract_header(exe: &str, png: &[u8]) -> Result<String> {
+    use tokio::io::AsyncWriteExt;
+    use std::process::Stdio;
+    tokio::time::timeout(std::time::Duration::from_secs(30),async {
+        let mut child=tokio::process::Command::new(exe)
+            .args(["stdin","stdout","-l","rus+eng","--psm","6"])
+            .env("OMP_THREAD_LIMIT","2")
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+            .kill_on_drop(true).spawn().context("start BANK_OCR_TESSERACT")?;
+        let mut input=child.stdin.take().context("Tesseract stdin")?;
+        input.write_all(png).await.context("write header PNG")?;
+        drop(input);
+        let output=child.wait_with_output().await.context("wait Tesseract")?;
+        ensure!(output.status.success(),"Tesseract header OCR failed: {}",String::from_utf8_lossy(&output.stderr));
+        String::from_utf8(output.stdout).context("Tesseract output not UTF-8")
+    }).await.context("Tesseract header OCR timeout")?
+}
+
+pub async fn prepare_bank_header_ocr(bytes: Vec<u8>) -> Result<BankHeaderOcr> {
+    let images=tokio::task::spawn_blocking(move || {
+        std::panic::catch_unwind(||bank_header_images(bytes))
+            .map_err(|_|anyhow::anyhow!("bank header rendering panicked"))?
+    }).await.context("bank header rendering task")??;
+    let (texts,engine)=if let Ok(exe)=std::env::var("BANK_OCR_TESSERACT") {
+        // Explicit opt-in; default uses the same local ONNX models as before.
+        let mut texts=Vec::new();
+        for png in &images { texts.push(tesseract_header(&exe,png).await?); }
+        (texts,"tesseract")
+    } else {
+        let texts=tokio::task::spawn_blocking(move || -> Result<Vec<String>> {
+            let dir=PathBuf::from(std::env::var("OCR_MODEL_DIR").unwrap_or_else(|_|"models/ocr".into()));
+            let n=images.len();
+            let pages=local_ocr::recognize_stream(n,&dir,1,None,|emit| {
+                for (i,png) in images.into_iter().enumerate() { emit(i,png)?; }
+                Ok(())
+            })?;
+            Ok(pages.into_iter().map(|p|p.text).collect())
+        }).await.context("bank header ONNX task")??;
+        (texts,"rapidocr")
+    };
+    let text=texts.into_iter().enumerate().map(|(i,t)|format!("--- PAGE {} ---\n{}",i+1,t)).collect::<Vec<_>>().join("\n\n");
+    ensure!(!text.trim().is_empty() && text.chars().count()<=MAX_TEXT_CHARS,"empty/oversize bank header OCR");
+    Ok(BankHeaderOcr {text,engine})
+}
+
 #[cfg(test)]
 mod tests {
     #[tokio::test]

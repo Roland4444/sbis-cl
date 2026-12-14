@@ -1,0 +1,220 @@
+{
+  "title": {
+    "type": "string",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm50CostArticle": {
+    "type": "string",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm50Currency": {
+    "type": "string",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm50DedupKey": {
+    "type": "string",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm50DocDate": {
+    "type": "date",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm50DocType": {
+    "type": "string",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm50HandwrittenNote": {
+    "type": "string",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm50InvoiceAmount": {
+    "type": "money",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm50InvoiceDate": {
+    "type": "date",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm50InvoiceFile": {
+    "type": "file",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm50InvoiceNumber": {
+    "type": "string",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm50PayerInn": {
+    "type": "string",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm50PayerName": {
+    "type": "string",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm50PaymentDescription": {
+    "type": "string",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm50PaymentPurpose": {
+    "type": "string",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm50ReceivedDate": {
+    "type": "date",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm50RecipientAccount": {
+    "type": "string",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm50RecipientBank": {
+    "type": "string",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm50RecipientBik": {
+    "type": "string",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm50RecipientCorrAccount": {
+    "type": "string",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm50RecipientInn": {
+    "type": "string",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm50RecipientKpp": {
+    "type": "string",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm50RecipientName": {
+    "type": "string",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm50Source": {
+    "type": "enumeration",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false,
+    "items": [
+      {
+        "ID": "1072",
+        "VALUE": "Email"
+      },
+      {
+        "ID": "1074",
+        "VALUE": "Ручной ввод"
+      },
+      {
+        "ID": "1076",
+        "VALUE": "Чат"
+      },
+      {
+        "ID": "1078",
+        "VALUE": "ЭДО"
+      },
+      {
+        "ID": "1080",
+        "VALUE": "Другое"
+      }
+    ]
+  },
+  "ufCrm50SourceExternalId": {
+    "type": "string",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm50SourceLink": {
+    "type": "url",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm50StatedContractDate": {
+    "type": "date",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm50StatedContractNumber": {
+    "type": "string",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  }
+}

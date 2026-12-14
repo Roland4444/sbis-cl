@@ -1,0 +1,287 @@
+{
+  "title": {
+    "type": "string",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm52ContractKind": {
+    "type": "enumeration",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false,
+    "items": [
+      {
+        "ID": "1104",
+        "VALUE": "Договор"
+      },
+      {
+        "ID": "1106",
+        "VALUE": "Дополнительное соглашение"
+      },
+      {
+        "ID": "1108",
+        "VALUE": "Приложение к договору"
+      },
+      {
+        "ID": "1110",
+        "VALUE": "Договор-оферта"
+      },
+      {
+        "ID": "1112",
+        "VALUE": "Спецификация"
+      },
+      {
+        "ID": "1114",
+        "VALUE": "Протокол разногласий"
+      },
+      {
+        "ID": "1116",
+        "VALUE": "Заказ к договору"
+      }
+    ]
+  },
+  "ufCrm52ContractNumber": {
+    "type": "string",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm52Contractamount": {
+    "type": "money",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm52Contractsubject": {
+    "type": "string",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm52CounterpartyInn": {
+    "type": "string",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm52CounterpartyName": {
+    "type": "string",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm52DedupKey": {
+    "type": "string",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm52DocDate": {
+    "type": "date",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm52DocType": {
+    "type": "enumeration",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false,
+    "items": [
+      {
+        "ID": "1152",
+        "VALUE": "contract"
+      },
+      {
+        "ID": "1154",
+        "VALUE": "addendum"
+      },
+      {
+        "ID": "1156",
+        "VALUE": "annex"
+      },
+      {
+        "ID": "1158",
+        "VALUE": "invoice"
+      },
+      {
+        "ID": "1160",
+        "VALUE": "invoice_facture"
+      },
+      {
+        "ID": "1162",
+        "VALUE": "act"
+      },
+      {
+        "ID": "1164",
+        "VALUE": "upd"
+      },
+      {
+        "ID": "1166",
+        "VALUE": "other"
+      }
+    ]
+  },
+  "ufCrm52Files": {
+    "type": "file",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": true,
+    "isRequired": false
+  },
+  "ufCrm52IdSaby": {
+    "type": "string",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm52LegalEntity": {
+    "type": "enumeration",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false,
+    "items": [
+      {
+        "ID": "1174",
+        "VALUE": "СЗ \"РЭС-Моздокская\", ООО"
+      },
+      {
+        "ID": "1176",
+        "VALUE": "СЗ «РЭС-ЗВЕЗДНАЯ», ООО"
+      },
+      {
+        "ID": "1178",
+        "VALUE": "СЗ «РЭС-БАБЕФА», ООО"
+      },
+      {
+        "ID": "1180",
+        "VALUE": "СЗ «РЭС-НАХИМОВА», ООО"
+      },
+      {
+        "ID": "1182",
+        "VALUE": "СЗ «РЭС-КУЙБЫШЕВА», ООО"
+      },
+      {
+        "ID": "1184",
+        "VALUE": "СЗ «РЭС-РЫБАЦКАЯ», ООО"
+      },
+      {
+        "ID": "1186",
+        "VALUE": "СЗ «РЭС-МАКСАКОВА», ООО"
+      },
+      {
+        "ID": "1188",
+        "VALUE": "СЗ «РЭС-ТЕТРИС», ООО"
+      },
+      {
+        "ID": "1190",
+        "VALUE": "СЗ «РЭС-НАБЕРЕЖНАЯ», ООО"
+      },
+      {
+        "ID": "1192",
+        "VALUE": "СЗ «РЭС-ЯРОСЛАВСКАЯ», ООО"
+      }
+    ]
+  },
+  "ufCrm52LinkSaby": {
+    "type": "url",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm52PartyAInn": {
+    "type": "string",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm52PartyAName": {
+    "type": "string",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm52PartyBInn": {
+    "type": "string",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm52PartyBName": {
+    "type": "string",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm52Source": {
+    "type": "enumeration",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false,
+    "items": [
+      {
+        "ID": "1212",
+        "VALUE": "chat"
+      },
+      {
+        "ID": "1214",
+        "VALUE": "sbis"
+      },
+      {
+        "ID": "1216",
+        "VALUE": "mail"
+      },
+      {
+        "ID": "1218",
+        "VALUE": " archive"
+      }
+    ]
+  },
+  "ufCrm52SourceExternalId": {
+    "type": "string",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm52SourceText": {
+    "type": "string",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm52ValidFrom": {
+    "type": "date",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  },
+  "ufCrm52ValidTo": {
+    "type": "date",
+    "isReadOnly": false,
+    "isImmutable": false,
+    "isMultiple": false,
+    "isRequired": false
+  }
+}

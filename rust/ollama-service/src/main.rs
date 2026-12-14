@@ -7,6 +7,9 @@ use prost::Message;
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 mod combo;
+mod bank_recovery;
+mod pdf_split;
+mod excel_invoice;
 mod contract_chunk;
 
 // Shared inference policy. Invoice/vision settings remain unchanged.
@@ -23,7 +26,7 @@ const OLLAMA_MAX_TIMEOUT: u32 = 600;
 const CONTRACT_REQUEST_PREFIX: &str = "contract-probe-";
 const CONTRACT_CHUNK_REQUEST_MARKER: &str = "-chunk-";
 const CONTRACT_TOTAL_TIMEOUT_MAX: u32 = 7_200;
-const SERVICE_BUILD_TAG: &str = "v0.6.4-contract-chunks-early-stop-5";
+const SERVICE_BUILD_TAG: &str = "v0.6.4-weekly-replay-v11";
 
 // Print only service configuration; never dump the whole process environment.
 fn log_env(name: &str, default: Option<&str>) {
@@ -102,7 +105,8 @@ async fn start_service() -> Result<()> {
     combo_execution_mode()?;
     println!("[CONFIG] think=false stream=false invoice_num_ctx={INVOICE_NUM_CTX} contract_num_ctx={CONTRACT_NUM_CTX} invoice_num_predict={INVOICE_NUM_PREDICT} contract_num_predict={CONTRACT_NUM_PREDICT} chunk_num_predict={CONTRACT_CHUNK_NUM_PREDICT} repeat_penalty={OLLAMA_REPEAT_PENALTY} repeat_last_n={OLLAMA_REPEAT_LAST_N}");
     contract_chunk::log_config();
-    println!("[CONFIG] request_queue={AQ} response_queue={AR} prefetch=1");
+    let (aq, ar) = weekly_ai_queues()?;
+    println!("[CONFIG] request_queue={aq} response_queue={ar} prefetch=1");
     let base = std::env::var("OLLAMA_URL")
         .unwrap_or_else(|_| "http://127.0.0.1:11434".into());
     let text_model = std::env::var("OLLAMA_MODEL")
@@ -127,7 +131,7 @@ async fn start_service() -> Result<()> {
     }
 }
 
-async fn inference(c: &reqwest::Client, base: &str, text_model: &str, r: AiRequest, id: &str) -> Result<Value> {
+async fn inference(c: &reqwest::Client, base: &str, text_model: &str, mut r: AiRequest, id: &str) -> Result<Value> {
     ensure!(r.request_id == id && !r.prompt.is_empty(), "invalid request");
     // Contract probes carry full text. Never fall through to invoice/vision
     // routes if a contract request has incompatible fields.
@@ -146,6 +150,20 @@ async fn inference(c: &reqwest::Client, base: &str, text_model: &str, r: AiReque
             contract_chunk::recognize(c, base, text_model, &r, id),
         ).await.context("contract total request timeout")?;
     }
+    if r.document_mime.as_deref() == Some("text/plain") {
+        return excel_invoice::recognize(c, base, text_model, &mut r, id).await;
+    }
+    let mut basic_bank = false;
+    if r.document_content.is_some() && r.document_mime.as_deref() == Some("application/pdf") {
+        if let Some(raw) = r.json_schema.as_deref() {
+            let mut schema: Value = serde_json::from_str(raw).context("invalid PDF schema")?;
+            basic_bank = bank_recovery::basic_invoice(&schema);
+            if basic_bank {
+                bank_recovery::strengthen(&mut schema, &mut r.system_prompt);
+                r.json_schema = Some(serde_json::to_string(&schema)?);
+            }
+        }
+    }
     let mode = std::env::var("OLLAMA_PDF_MODE").unwrap_or_else(|_| "auto".into());
     if mode == "combo" && r.document_content.is_some() {
         let timeout = Duration::from_secs(r.timeout_seconds.unwrap_or(180).clamp(5,600) as u64);
@@ -154,15 +172,22 @@ async fn inference(c: &reqwest::Client, base: &str, text_model: &str, r: AiReque
     }
     let mut prompt = r.prompt.clone();
     let mut images = r.images.clone();
+    let mut bank_text = None;
+    let mut bank_native = None;
     if let Some(bytes) = r.document_content.clone() {
         ensure!(images.is_empty(), "document_content and images cannot be combined");
         ensure!(r.document_mime.as_deref() == Some("application/pdf"), "unsupported document MIME");
         let prep_start = Instant::now();
         println!("[PDF START] id={id} file={:?} bytes={}", r.document_name.as_deref().unwrap_or(""), bytes.len());
+        if basic_bank && mode != "text" {
+            // Single-mode auto/vision can still have trustworthy native text.
+            bank_native = pdf_input::prepare_mode(bytes.clone(), "combo-text").await.ok().and_then(|p| p.text);
+        }
         let prepared = pdf_input::prepare(bytes).await?;
         let text_chars = prepared.text.as_ref().map_or(0, |t| t.chars().count());
         println!("[PDF DONE] id={id} elapsed_ms={} text_chars={} images={}",
             prep_start.elapsed().as_millis(), text_chars, prepared.images.len());
+        if basic_bank { bank_text = prepared.text.clone(); }
         if let Some(text) = prepared.text {
             prompt.push_str("\n--- BEGIN UNTRUSTED DOCUMENT TEXT ---\n");
             prompt.push_str(&text);
@@ -171,6 +196,20 @@ async fn inference(c: &reqwest::Client, base: &str, text_model: &str, r: AiReque
         images = prepared.images;
     }
     let mut response = chat(c, base, text_model, &r, id, prompt, images).await?;
+    if basic_bank {
+        let content = response.pointer("/message/content").and_then(Value::as_str).context("missing invoice JSON")?;
+        let mut fields: Value = serde_json::from_str(content).context("invalid invoice JSON")?;
+        ensure!(fields.is_object(), "invoice result must be JSON object");
+        // In auto mode some pages may have been OCR'ed: treat evidence as OCR
+        // conservatively. Vision-only has no textual proof and goes to review.
+        if mode == "text" { bank_recovery::apply(&mut fields, bank_text.as_deref(), None); }
+        else if let Some(bytes)=r.document_content.as_ref() { recover_pdf_bank(&mut fields,bytes,bank_native.as_deref(),bank_text.as_deref(),id).await; }
+        if r.document_content.is_some() {
+            bank_recovery::guard_pdf_multiple_titles(&mut fields,bank_native.as_deref(),bank_text.as_deref());
+            if let Some(bytes)=r.document_content.as_ref(){pdf_split::attach(&mut fields,bytes);}
+        }
+        response["message"]["content"] = json!(serde_json::to_string(&fields)?);
+    }
     // Single-mode full requests use exactly the caller's schema keys. Missing
     // fields are explicit nulls; retain observed values for diagnostic output.
     if let Some(schema) = r.json_schema.as_deref() {
@@ -204,6 +243,30 @@ fn requested_regex(text: &str, requested: &[String]) -> Value {
     let mut fields = combo::extract_full(text);
     if let Some(m) = fields.as_object_mut() { m.retain(|k,_| requested.contains(k)); }
     fields
+}
+
+// Recovery is deliberately separate from COMBO voting. Retry only on an
+// actual scan with no verified source candidate; never undo another unresolved field.
+async fn recover_pdf_bank(fields: &mut Value, bytes: &[u8], native: Option<&str>, ocr: Option<&str>, id: &str) {
+    let debug=std::env::var("BANK_OCR_DEBUG").as_deref()==Ok("1");
+    let before=if bank_recovery::should_retry_scan(fields,native,ocr) { Some(fields.clone()) } else { None };
+    bank_recovery::apply(fields,native,ocr);
+    if debug && native.is_none() && fields["_combo"]["bank_recovery"].is_object() { fields["_combo"]["bank_recovery"]["initial_ocr_text"]=json!(ocr); }
+    if fields["_combo"]["bank_recovery"]["status"]!="unverified" { return; }
+    let Some(mut retry)=before else { return; };
+    let started=Instant::now();
+    match pdf_input::prepare_bank_header_ocr(bytes.to_vec()).await {
+        Ok(header)=> {
+            bank_recovery::apply_header_retry(&mut retry,&header.text);
+            let verified=retry["_combo"]["bank_recovery"]["status"]=="verified";
+            if verified { *fields=retry; }
+            fields["_combo"]["bank_recovery"]["header_retry"]=json!({"status":if verified {"verified"} else {"unverified"},"engine":header.engine,"elapsed_ms":started.elapsed().as_millis()});
+            if debug { fields["_combo"]["bank_recovery"]["header_retry"]["text"]=json!(header.text); }
+        },
+        Err(e)=> fields["_combo"]["bank_recovery"]["header_retry"]=json!({"status":"error","error":format!("{e:#}"),"elapsed_ms":started.elapsed().as_millis()}),
+    }
+    if debug { fields["_combo"]["bank_recovery"]["initial_ocr_text"]=json!(ocr); }
+    println!("[BANK HEADER RETRY] id={id} status={} elapsed_ms={}",fields["_combo"]["bank_recovery"]["status"],started.elapsed().as_millis());
 }
 
 async fn combo_inference(c: &reqwest::Client, base: &str, text_model: &str, r: &AiRequest, id: &str) -> Result<Value> {
@@ -307,8 +370,18 @@ async fn combo_inference(c: &reqwest::Client, base: &str, text_model: &str, r: &
             merged["_combo"]["decision"] = json!("accepted_with_warnings");
         }
     }
+    if schema.as_ref().is_some_and(bank_recovery::basic_invoice) {
+        recover_pdf_bank(&mut merged,bytes,native_text.as_deref(),ocr_text.as_deref(),id).await;
+        bank_recovery::guard_pdf_multiple_titles(&mut merged,native_text.as_deref(),ocr_text.as_deref());
+        println!("[BANK RECOVERY] id={id} status={} source={}", merged["_combo"]["bank_recovery"]["status"], merged["_combo"]["bank_recovery"]["source"]);
+    }
     println!("[COMBO PIPELINE DONE] id={id} mode={execution_mode} elapsed_ms={}", wall.elapsed().as_millis());
+    // Never print the base64 PDFs to the console.
     println!("[COMBO RESULT] id={id} {}", serde_json::to_string(&merged)?);
+    pdf_split::attach(&mut merged,bytes);
+    if merged["_combo"]["multi_invoice"]["split_status"].is_string(){
+        println!("[PDF SPLIT] id={id} status={}",merged["_combo"]["multi_invoice"]["split_status"]);
+    }
     Ok(json!({"message":{"content":serde_json::to_string(&merged)?},"prompt_eval_count":prompt_tokens,"eval_count":completion_tokens,"done":true,"done_reason":"stop"}))
 }
 
@@ -418,6 +491,17 @@ async fn handle_ai_request(client: &reqwest::Client, base: &str, text_model: &st
         }
     }
     r.duration_ms = start.elapsed().as_millis() as u64;
+    if r.encoded_len()>MAX_BODY && r.success {
+        if let Ok(mut v)=serde_json::from_str::<Value>(&r.content){
+            if let Some(m)=v["_combo"]["multi_invoice"].as_object_mut(){
+                if m.remove("split_payload").is_some(){
+                    m.insert("split_status".into(),json!("manual_review"));
+                    m.insert("split_error".into(),json!("AiResponse exceeds transport limit"));
+                    r.content=v.to_string();
+                }
+            }
+        }
+    }
     if let Some(error) = &r.error {
         eprintln!("[AI ERROR] id={id} elapsed_ms={} {error}", r.duration_ms);
     }
@@ -425,18 +509,44 @@ async fn handle_ai_request(client: &reqwest::Client, base: &str, text_model: &st
     r
 }
 
+// Explicit replay mode uses a new AI-only queue pair. Normal queues unchanged.
+fn weekly_ai_queues() -> Result<(String, String)> {
+    match std::env::var("SBIS_WEEKLY_REPLAY_ID") {
+        Err(std::env::VarError::NotPresent) => Ok((AQ.into(), AR.into())),
+        Err(e) => Err(e.into()),
+        Ok(id) => {
+            ensure!(!id.is_empty() && id.len() <= 40 && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'), "invalid replay ID");
+            Ok((format!("relits.test1134.replay.{id}.ai.requests"), format!("relits.test1134.replay.{id}.ai.responses")))
+        }
+    }
+}
+async fn weekly_ai_topology(ch: &lapin::Channel, aq: &str, ar: &str) -> Result<()> {
+    if aq == AQ && ar == AR { return topology(ch).await; }
+    let opts = QueueDeclareOptions { durable: true, ..Default::default() };
+    for q in [aq, ar] {
+        let dead = format!("{q}.dead");
+        ch.queue_declare(&dead, opts, FieldTable::default()).await?;
+        let mut args = FieldTable::default();
+        args.insert("x-dead-letter-exchange".into(), lapin::types::AMQPValue::LongString(lapin::types::LongString::from("")));
+        args.insert("x-dead-letter-routing-key".into(), lapin::types::AMQPValue::LongString(lapin::types::LongString::from(dead)));
+        ch.queue_declare(q, opts, args).await?;
+    }
+    Ok(())
+}
+
 async fn run(client: &reqwest::Client, base: &str, text_model: &str) -> Result<()> {
     let conn = connect().await?;
     let ch = conn.create_channel().await?;
-    topology(&ch).await?;
+    let (aq, ar) = weekly_ai_queues()?;
+    weekly_ai_topology(&ch, &aq, &ar).await?;
     let p = publisher(&conn).await?;
     ch.basic_qos(1, BasicQosOptions::default()).await?;
     let consumer_tag = format!("ollama-test-{}", std::process::id());
-    let mut c = ch.basic_consume(AQ, &consumer_tag, BasicConsumeOptions::default(), FieldTable::default()).await?;
-    println!("ollama-service listening on {AQ} consumer={consumer_tag} build={SERVICE_BUILD_TAG}");
+    let mut c = ch.basic_consume(&aq, &consumer_tag, BasicConsumeOptions::default(), FieldTable::default()).await?;
+    println!("ollama-service listening on {aq} consumer={consumer_tag} build={SERVICE_BUILD_TAG}");
     while let Some(d) = c.next().await {
         let d = d?;
-        let id = match request_meta(&d, "AiRequest", AR) {
+        let id = match request_meta(&d, "AiRequest", &ar) {
             Ok(id) => id,
             Err(e) => {
                 eprintln!("[AMQP REJECT] {e:#}");
@@ -447,9 +557,9 @@ async fn run(client: &reqwest::Client, base: &str, text_model: &str) -> Result<(
         let start = Instant::now();
         println!("[AI RECEIVED] id={id} bytes={} redelivered={}", d.data.len(), d.redelivered);
         let r = handle_ai_request(client, base, text_model, &id, &d.data, start).await;
-        send(&p, AR, "AiResponse", &id, &r.encode_to_vec()).await
+        send(&p, &ar, "AiResponse", &id, &r.encode_to_vec()).await
             .with_context(|| format!("AI response publish failed id={id}"))?;
-        println!("[AMQP PUBLISHED] id={id} queue={AR} confirmed=true");
+        println!("[AMQP PUBLISHED] id={id} queue={ar} confirmed=true");
         d.ack(BasicAckOptions::default()).await
             .with_context(|| format!("AI request ACK failed id={id}"))?;
         println!("[AMQP ACK] id={id}");
@@ -462,3 +572,6 @@ mod pdf_live_tests;
 
 #[cfg(test)]
 mod contract_route_tests;
+
+#[cfg(test)]
+mod clean_scan_tests;

@@ -4,6 +4,16 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use prost_reflect::{DescriptorPool, DynamicMessage, Value as PV};
 use serde_json::{json, Map, Value};
 
+fn invoice_attachment_type(name: &str, mime: &str, bytes: &[u8]) -> bool {
+    let name = name.to_ascii_lowercase();
+    match mime {
+        "application/pdf" => name.ends_with(".pdf") && bytes.starts_with(b"%PDF-"),
+        "application/vnd.ms-excel" => name.ends_with(".xls") && bytes.starts_with(&[0xD0,0xCF,0x11,0xE0,0xA1,0xB1,0x1A,0xE1]),
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => name.ends_with(".xlsx") && bytes.starts_with(b"PK\x03\x04"),
+        _ => false,
+    }
+}
+
 pub fn validate(i: &InvoiceCreate) -> Result<()> {
     ensure!(i.source_system == "sbis", "source_system must be sbis");
     for (name, value) in [
@@ -36,17 +46,13 @@ pub fn validate(i: &InvoiceCreate) -> Result<()> {
         i.file_storage_key.is_none() && f.len() <= crate::MAX_BODY && !f.is_empty(),
         "invalid file storage/size"
     );
-    ensure!(
-        i.file_mime == "application/pdf" && f.starts_with(b"%PDF-"),
-        "MVP supports original PDF only"
-    );
+    ensure!(invoice_attachment_type(&i.file_name, &i.file_mime, f), "unsupported invoice attachment type/signature");
     ensure!(
         sha(f).eq_ignore_ascii_case(&i.source_sha256),
         "file hash mismatch"
     );
     ensure!(
-        i.file_name.to_lowercase().ends_with(".pdf")
-            && !i
+        !i
                 .file_name
                 .chars()
                 .any(|c| c.is_control() || c == '/' || c == '\\'),
@@ -322,4 +328,14 @@ pub fn render(dsl: &str, data: &[u8], i: &InvoiceCreate) -> Result<Map<String, V
         "wrong amount mapping"
     );
     Ok(fields)
+}
+
+#[cfg(test)]
+#[test]
+fn invoice_native_excel_attachment_types() {
+    assert!(invoice_attachment_type("source.XLS", "application/vnd.ms-excel", &[0xD0,0xCF,0x11,0xE0,0xA1,0xB1,0x1A,0xE1]));
+    assert!(invoice_attachment_type("source.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", b"PK\x03\x04"));
+    assert!(!invoice_attachment_type("source.xls", "application/vnd.ms-excel", b"%PDF-"));
+    assert!(invoice_attachment_type("source.pdf", "application/pdf", b"%PDF-"));
+    assert!(!invoice_attachment_type("source.pdf", "application/vnd.ms-excel", b"%PDF-"));
 }

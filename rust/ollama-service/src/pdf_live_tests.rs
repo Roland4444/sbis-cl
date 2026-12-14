@@ -187,13 +187,13 @@ fn verify_invoice(file: &str, profile: Profile, etm: bool, two_pages: bool, v: &
     assert_fields(&v, &[("document_type",json!("invoice")),("invoice_number",json!(number)),
         ("invoice_date",json!(date)),("amount_rub",json!(amount)),("currency",json!("RUB")),
         ("supplier_inn",json!(supplier)),("payer_inn",json!(payer))], &mut failures);
-    // BASIC permits missing or null optional values, but must never return
-    // an incorrect non-null value. FULL requires the known bank details.
+    // Both BASIC and FULL require the known bank numbers for these invoices.
+    // Other BASIC optional fields may still be missing.
     let optional = [("supplier_account",json!(account)),("supplier_bik",json!(bik)),
         ("supplier_corr_account",json!(corr)),("supplier_kpp",kpp),
         ("cost_article",Value::Null),("handwritten_note",Value::Null)];
     for (field, want) in optional {
-        if matches!(profile, Profile::Full) || v.get(field).is_some_and(|x| !x.is_null()) {
+        if matches!(profile, Profile::Full) || matches!(field,"supplier_account"|"supplier_bik"|"supplier_corr_account") || v.get(field).is_some_and(|x| !x.is_null()) {
             assert_fields(&v, &[(field,want)], &mut failures);
         }
     }
@@ -330,6 +330,9 @@ async fn replay_pdf_previous_model_results() {
             merged["_combo"]["native_missing_pages"]=warning["pages"].clone();
             if let Some(warnings)=merged["_combo"]["warnings"].as_array_mut() { warnings.push(warning); }
             if merged["_combo"]["decision"] == "consensus" { merged["_combo"]["decision"]=json!("accepted_with_warnings"); }
+        }
+        if matches!(profile, Profile::Basic) {
+            super::bank_recovery::apply(&mut merged, prepared.text.as_deref(), None);
         }
         println!("[REPLAY RESULT] {file}\n{}",serde_json::to_string_pretty(&merged).unwrap());
         let ok=std::panic::catch_unwind(||verify_invoice(file,profile,file.contains("128616"),file=="file-128616.pdf",&merged)).is_ok();

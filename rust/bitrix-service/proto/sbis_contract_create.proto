@@ -1,0 +1,30 @@
+syntax = "proto3";
+package relits.sbis.contract.v1;
+// Independent test contract. InvoiceCreate and AiRequest stay byte-compatible.
+message ContractCreate {
+  string source_system = 1;
+  string sbis_account = 2;
+  string sbis_document_id = 3;
+  string sbis_attachment_name = 4;
+  string source_sha256 = 5;
+  string document_type = 6; // contract | supplement | specification
+  string own_number = 7;
+  string own_date = 8;
+  string our_inn = 9;
+  string our_name = 10;
+  string counterparty_inn = 11;
+  string counterparty_name = 12;
+  optional string subject = 13;
+  optional int64 amount_kopecks = 14; // absent for a framework agreement without a fixed total
+  optional string currency = 15;
+  optional string base_number = 16;
+  optional string base_date = 17;
+  optional string valid_from = 18;
+  optional string valid_to = 19;
+  optional string payment_terms = 20;
+  string file_name = 21;
+  string file_mime = 22;
+  bytes file_content = 23;
+  optional string source_text = 24; // original AI JSON, not authoritative CRM fields
+  optional string test_title_suffix = 25; // test-only [TEST-DD.MM], not part of business identity
+}

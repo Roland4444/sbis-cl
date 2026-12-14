@@ -46,7 +46,7 @@
        (every (lambda (x) (and (plusp (length x)) (not (member x '("." "..") :test #'equal))))
               (cl-ppcre:split "/" (string-right-trim "/" name)))))
 (defun wanted-member-p (name)
-  (or (and (zip-root-p name) (some (lambda (s) (ends-with name s)) '(".xml" ".pdf" ".doc" ".docx" ".sgn")))
+  (or (and (zip-root-p name) (some (lambda (s) (ends-with name s)) '(".xml" ".pdf" ".doc" ".docx" ".xls" ".xlsx" ".sgn")))
       (and (starts-with name "PDF/") (= (count #\/ name) 1) (ends-with name ".pdf"))))
 
 (defun safe-zip-destination (root name)

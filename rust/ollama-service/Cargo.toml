@@ -18,6 +18,9 @@ regex = "1"
 tokio = { version = "1", features = ["full"] }
 
 pdf-extract = "=0.12.1"
+# Already present transitively in the existing Cargo.lock.
+lopdf = "=0.42.0"
+sha2 = "=0.10.9"
 hayro = "0.8"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tiff", "webp", "bmp", "gif"] }
 rapidocr-core = { version = "=0.2.2", default-features = false }
