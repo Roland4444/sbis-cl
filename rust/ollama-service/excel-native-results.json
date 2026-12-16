@@ -1,0 +1,217 @@
+{
+  "elapsed_ms": 39012,
+  "passed": 5,
+  "results": [
+    {
+      "actual": {
+        "_combo": {
+          "bank_recovery": {
+            "account": "40802810326390000672",
+            "bank_name": "ФИЛИАЛ \"РОСТОВСКИЙ\" АО \"АЛЬФА-БАНК\"",
+            "bank_name_status": "source_verified",
+            "bik": "046015207",
+            "corr_account": "30101810500000000207",
+            "source": "native_text",
+            "status": "verified",
+            "supplier_inn": "301600044049",
+            "treasury_eks": null
+          },
+          "classification": "invoice",
+          "decision": "accepted_with_warnings",
+          "excel_header": {
+            "corrected": true,
+            "date": "2026-12-07",
+            "model_date": "0712-26-00",
+            "model_number": "00316",
+            "number": "00316-Декабрь/26",
+            "source": "excel_cells",
+            "status": "verified"
+          },
+          "unresolved": [],
+          "votes": null,
+          "warnings": [
+            {
+              "field": "supplier_account",
+              "reasons": [
+                "source_verified_bank_recovery"
+              ],
+              "source": "native_text"
+            },
+            {
+              "fields": [
+                "invoice_number",
+                "invoice_date"
+              ],
+              "reasons": [
+                "source_verified_excel_header"
+              ]
+            }
+          ]
+        },
+        "amount_rub": "8936,17",
+        "currency": "RUB",
+        "document_type": "invoice",
+        "invoice_date": "2026-12-07",
+        "invoice_number": "00316-Декабрь/26",
+        "payer_inn": "3000011640",
+        "supplier_account": "40802810326390000672",
+        "supplier_bank": "ФИЛИАЛ \"РОСТОВСКИЙ\" АО \"АЛЬФА-БАНК\"",
+        "supplier_bik": "046015207",
+        "supplier_corr_account": "30101810500000000207",
+        "supplier_inn": "301600044049"
+      },
+      "elapsed_ms": 14220,
+      "error": null,
+      "expected": {
+        "account": "40802810326390000672",
+        "amount": 8936.17,
+        "bik": "046015207",
+        "corr": "30101810500000000207",
+        "date": "2026-12-07",
+        "filename": "счет 316.xls",
+        "kind": "invoice",
+        "number": "00316-Декабрь/26",
+        "payer_inn": "3000011640",
+        "supplier_inn": "301600044049",
+        "text_file": "316.txt"
+      },
+      "ok": true
+    },
+    {
+      "actual": {
+        "_combo": {
+          "bank_recovery": {
+            "account": "40702810430000079711",
+            "bank_name": "КРАСНОДАРСКОЕ ОТДЕЛЕНИЕ N8619 ПАО СБЕРБАНК г. Краснодар",
+            "bank_name_status": "source_verified",
+            "bik": "040349602",
+            "corr_account": "30101810100000000602",
+            "source": "native_text",
+            "status": "verified",
+            "supplier_inn": "3016046133",
+            "treasury_eks": null
+          },
+          "classification": "invoice",
+          "decision": "accepted_with_warnings",
+          "excel_header": {
+            "corrected": false,
+            "date": "2026-12-10",
+            "model_date": "2026-12-10",
+            "model_number": "78",
+            "number": "78",
+            "source": "excel_cells",
+            "status": "verified"
+          },
+          "unresolved": [],
+          "votes": null,
+          "warnings": [
+            {
+              "field": "supplier_account",
+              "reasons": [
+                "source_verified_bank_recovery"
+              ],
+              "source": "native_text"
+            }
+          ]
+        },
+        "amount_rub": "55000.00",
+        "currency": "RUB",
+        "document_type": "invoice",
+        "invoice_date": "2026-12-10",
+        "invoice_number": "78",
+        "payer_inn": "3000011640",
+        "supplier_account": "40702810430000079711",
+        "supplier_bank": "КРАСНОДАРСКОЕ ОТДЕЛЕНИЕ N8619 ПАО СБЕРБАНК г. Краснодар",
+        "supplier_bik": "040349602",
+        "supplier_corr_account": "30101810100000000602",
+        "supplier_inn": "3016046133"
+      },
+      "elapsed_ms": 6773,
+      "error": null,
+      "expected": {
+        "account": "40702810430000079711",
+        "amount": 55000,
+        "bik": "040349602",
+        "corr": "30101810100000000602",
+        "date": "2026-12-10",
+        "filename": "Счет на оплату № 78 от 10 декабря 2026 г.xlsx",
+        "kind": "invoice",
+        "number": "78",
+        "payer_inn": "3000011640",
+        "supplier_inn": "3016046133",
+        "text_file": "78.txt"
+      },
+      "ok": true
+    },
+    {
+      "actual": {
+        "amount_rub": "8936,17",
+        "currency": "RUB",
+        "document_type": "unsupported",
+        "invoice_date": null,
+        "invoice_number": null,
+        "payer_inn": "3000011640",
+        "supplier_account": "40802810326390000672",
+        "supplier_bank": "046015207",
+        "supplier_bik": "046015207",
+        "supplier_corr_account": "30101810500000000207",
+        "supplier_inn": "301600044049"
+      },
+      "elapsed_ms": 5976,
+      "error": null,
+      "expected": {
+        "filename": "акт 2166.xls",
+        "kind": "unsupported",
+        "text_file": "act2166.txt"
+      },
+      "ok": true
+    },
+    {
+      "actual": {
+        "amount_rub": "195 000,00",
+        "currency": "RUB",
+        "document_type": "unsupported",
+        "invoice_date": null,
+        "invoice_number": "53",
+        "payer_inn": "3000011270",
+        "supplier_account": "40702810430000079711",
+        "supplier_bank": "КРАСНОДАРСКОЕ ОТДЕЛЕНИЕ N8619 ПАО СБЕРБАНК",
+        "supplier_bik": "040349602",
+        "supplier_corr_account": "30101810100000000602",
+        "supplier_inn": "3016046133"
+      },
+      "elapsed_ms": 6018,
+      "error": null,
+      "expected": {
+        "filename": "Акт об оказании услуг № 53 от 10 декабря 2026 г.xlsx",
+        "kind": "unsupported",
+        "text_file": "act53.txt"
+      },
+      "ok": true
+    },
+    {
+      "actual": {
+        "amount_rub": "262 000,00",
+        "currency": "RUB",
+        "document_type": "unsupported",
+        "invoice_date": null,
+        "invoice_number": "54",
+        "payer_inn": "3000011640",
+        "supplier_account": "40702810430000079711",
+        "supplier_bank": "КРАСНОДАРСКОЕ ОТДЕЛЕНИЕ N8619 ПАО СБЕРБАНК",
+        "supplier_bik": "040349602",
+        "supplier_corr_account": "30101810100000000602",
+        "supplier_inn": "3016046133"
+      },
+      "elapsed_ms": 6020,
+      "error": null,
+      "expected": {
+        "filename": "Акт об оказании услуг № 54 от 10 декабря 2026 г.xlsx",
+        "kind": "unsupported",
+        "text_file": "act54.txt"
+      },
+      "ok": true
+    }
+  ],
+  "total": 5
+}

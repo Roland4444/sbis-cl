@@ -534,6 +534,19 @@ async fn weekly_ai_topology(ch: &lapin::Channel, aq: &str, ar: &str) -> Result<(
     Ok(())
 }
 
+// Transport-test timing: metadata only, no payloads or credentials.
+fn transport_event(event: &str, id: &str, elapsed_ms: Option<u128>, bytes: Option<usize>) {
+    use std::{io::Write, time::{SystemTime, UNIX_EPOCH}};
+    let Ok(path) = std::env::var("SBIS_TRANSPORT_LOG") else { return; };
+    let unix_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+    let id = if id.len() <= 200 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') { id } else { "-" };
+    let row = serde_json::json!({"unix_ms": unix_ms, "event": event, "id": id,
+        "elapsed_ms": elapsed_ms, "bytes": bytes, "pid": std::process::id()});
+    let result = std::fs::OpenOptions::new().create(true).append(true).open(path)
+        .and_then(|mut file| file.write_all(format!("{row}\n").as_bytes()));
+    if result.is_err() { eprintln!("[TRANSPORT] diagnostic write failed"); }
+}
+
 async fn run(client: &reqwest::Client, base: &str, text_model: &str) -> Result<()> {
     let conn = connect().await?;
     let ch = conn.create_channel().await?;
@@ -556,12 +569,20 @@ async fn run(client: &reqwest::Client, base: &str, text_model: &str) -> Result<(
         };
         let start = Instant::now();
         println!("[AI RECEIVED] id={id} bytes={} redelivered={}", d.data.len(), d.redelivered);
+        transport_event("REQUEST_RECEIVED", &id, None, Some(d.data.len()));
         let r = handle_ai_request(client, base, text_model, &id, &d.data, start).await;
+        transport_event("PROCESS_END", &id, Some(start.elapsed().as_millis()), None);
+        let publish_start = Instant::now();
+        transport_event("RESPONSE_PUBLISH_BEGIN", &id, None, None);
         send(&p, &ar, "AiResponse", &id, &r.encode_to_vec()).await
             .with_context(|| format!("AI response publish failed id={id}"))?;
+        transport_event("RESPONSE_PUBLISH_END", &id, Some(publish_start.elapsed().as_millis()), None);
         println!("[AMQP PUBLISHED] id={id} queue={ar} confirmed=true");
+        let ack_start = Instant::now();
+        transport_event("REQUEST_ACK_BEGIN", &id, None, None);
         d.ack(BasicAckOptions::default()).await
             .with_context(|| format!("AI request ACK failed id={id}"))?;
+        transport_event("REQUEST_ACK_END", &id, Some(ack_start.elapsed().as_millis()), None);
         println!("[AMQP ACK] id={id}");
     }
     Ok(())

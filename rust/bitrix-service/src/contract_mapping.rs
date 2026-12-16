@@ -73,10 +73,10 @@ fn allowed_key(t:&Target,k:&str)->bool{
 // Reserve room for the test marker; never allow it on a production target.
 fn contract_test_suffix(c:&ContractCreate,t:&Target)->Result<String>{
     let Some(s)=c.test_title_suffix.as_deref() else {return Ok(String::new())};
+    if s.is_empty() { return Ok(String::new()); }
     ensure!(t.entity_type_id==1140 && t.category_id==74,"test title suffix forbidden outside 1140/74");
-    let d=s.strip_prefix("[TEST-").and_then(|v|v.strip_suffix(']')).context("invalid test title suffix")?;
-    ensure!(d.len()==5 && d.bytes().enumerate().all(|(i,b)|if i==2 {b==b'.'} else {b.is_ascii_digit()}),"invalid test title suffix");
-    chrono::NaiveDate::parse_from_str(&format!("{d}.2000"),"%d.%m.%Y").context("invalid test title suffix date")?;
+    // Opaque text from Lisp; only guard title length and control characters.
+    ensure!(s.chars().count()<=100 && !s.chars().any(|c|c.is_control()),"invalid test title suffix length or control character");
     Ok(format!(" {s}"))
 }
 impl Mapping {

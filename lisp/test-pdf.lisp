@@ -622,29 +622,14 @@
       (finish-output *standard-output*))))
 
 (defun pdf-test-response-loop (queue kind id)
-  "Test-only timing around the same production response handler."
-  (pdf-test-amqp-log "RESPONSE_CONNECT_BEGIN" id)
-  (with-rabbit ()
-    (let ((q (cl-bunny:queue.declare :name queue :passive t)))
-      (cl-bunny:qos :prefetch-count 1)
-      (cl-bunny:subscribe q
-                          (lambda (message)
-                            (let ((response-id (cl-bunny:message-correlation-id message))
-                                  (started (get-internal-real-time)))
-                              (pdf-test-amqp-log "CALLBACK_ENTER" response-id)
-                              (handle-rabbit-response message kind)
-                              (pdf-test-amqp-log "CALLBACK_EXIT" response-id
-                                (format nil "handler_ms=~D" (floor (* 1000 (- (get-internal-real-time) started)) internal-time-units-per-second)))))
-                          :type :sync :no-ack nil)
-      (pdf-test-amqp-log "RESPONSE_SUBSCRIBED" id)
-      (loop while (and (cl-bunny:connection-open-p cl-bunny:*connection*)
-                       (cl-bunny:channel-open-p))
-            do (cl-bunny:consume :one-shot t :timeout 1)))))
+  "Use exactly the same continuous response consumer as the invoice pipeline."
+  (response-loop queue kind id))
 
 (defun test-pdf (path &key (timeout 690) own-inn counterparty-inn raw-json (profile :full) (method-table t))
   "Send a local PDF through the existing AI queue; print and save its result.
    No invoice job, no CRM request. Do not run alongside another Lisp consumer."
-  (let* ((*spool-directory* (absolute-directory *spool-directory* :create t))
+  (let* ((*worker-control* (make-worker-control))
+         (*spool-directory* (absolute-directory *spool-directory* :create t))
          (file (truename path))
          (bytes (read-octets file))
          (id (format nil "pdf-probe-~D-~D-~D" (get-universal-time)

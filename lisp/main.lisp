@@ -1,5 +1,8 @@
 (in-package #:sbis-service)
 (defvar *retain-spool-lock* nil)
+(define-condition transport-worker-stuck (error) ()
+  (:report (lambda (c stream) (declare (ignore c))
+             (write-string "Worker did not stop safely; exit this SBCL process and inspect service.lock before restarting" stream))))
 (defun start-thread (name fn)
   (let ((spool *spool-directory*) (inbox *inbox-directory*) (control *worker-control*))
     (sb-thread:make-thread
@@ -11,18 +14,17 @@
                            (format *error-output* "~&[~A] error (~A), reconnect in 5s~%" name (type-of e)))))
             (unless (worker-stop-requested-p) (sleep 5))))) :name name)))
 (defun stop-threads (threads)
-  ;; New runners stop cooperatively; legacy probes fall back to termination.
-  ;; Do not wait indefinitely in JOIN-THREAD after the test has completed.
+  ;; Never interrupt an in-flight durable write / ACK in a controlled worker.
   (request-worker-stop)
-  (when *worker-control*
-    (loop repeat 50 while (some #'sb-thread:thread-alive-p threads) do (sleep 0.1)))
-  (dolist (th threads)
-    (when (sb-thread:thread-alive-p th) (ignore-errors (sb-thread:terminate-thread th))))
-  (dolist (th threads)
-    (ignore-errors (sb-thread:join-thread th :timeout 5 :default :timeout)))
+  (if *worker-control*
+      (loop repeat 300 while (some #'sb-thread:thread-alive-p threads) do (sleep 0.1))
+      (dolist (th threads)
+        (when (sb-thread:thread-alive-p th) (ignore-errors (sb-thread:terminate-thread th)))))
   (when (some #'sb-thread:thread-alive-p threads)
     (setf *retain-spool-lock* t)
-    (error "Worker did not stop; terminate this SBCL process and inspect service.lock before starting another consumer")))
+    (error 'transport-worker-stuck))
+  (dolist (th threads)
+    (ignore-errors (sb-thread:join-thread th :timeout 5 :default :timeout))))
 (defun call-with-spool-lock (fn)
   ;; One live Lisp instance per spool and test queue set. Stale lock requires explicit inspection.
   (let* ((*retain-spool-lock* nil) (path (spool-path "service.lock")) (stream (progn (ensure-directories-exist path) (open path :direction :output :if-exists nil :if-does-not-exist :create))))
@@ -35,9 +37,12 @@
   (list (start-thread "OUTBOX" (lambda () (outbox-loop selected)))
         (start-thread "AI-RESPONSE" (lambda () (response-loop *ai-responses* "ai")))
         (start-thread "BITRIX-RESPONSE" (lambda () (response-loop *bitrix-responses* "bitrix")))))
+(defvar *invoice-review-hook* nil)
 (defun advance-jobs (ids)
   (dolist (id ids)
-    (handler-case (progn (activate-split-child id) (apply-job-response id))
+    (handler-case (progn (activate-split-child id) (apply-job-response id)
+                         (when (and *invoice-review-hook* (equal (status-of id) "MANUAL_REVIEW"))
+                           (funcall *invoice-review-hook* id)))
       (error (e) (format *error-output* "~&Job ~A progress failed: ~A~%" id e)))))
 (defun job-summary (ids)
   (loop for id in ids for s = (state-read id) collect
@@ -49,7 +54,8 @@
   Rust BITRIX_MODE controls dry-run versus real TEST 1134 writes. Never run with pilot."
   (unless (and (listp guids) guids) (error "Provide a nonempty GUID list"))
   (unless (member mode '(:offline :integration)) (error "Use :offline or :integration"))
-  (let* ((*spool-directory* (absolute-directory (if (eq mode :offline) *offline-spool-directory* *spool-directory*) :create t)))
+  (let* ((*worker-control* (make-worker-control))
+         (*spool-directory* (absolute-directory (if (eq mode :offline) *offline-spool-directory* *spool-directory*) :create t)))
     (call-with-spool-lock
       (lambda ()
         (when (eq mode :integration) (validate-rabbit-config))
@@ -187,6 +193,7 @@ A pre-existing unmarked archive directory is deliberately not a range inbox."
            (root (absolute-directory (or directory (format nil "range-inbox/~A--~A/" from to)) :create t))
            (live-root (absolute-directory *inbox-directory* :create t))
            (*invoice-title-suffix* suffix)
+           (*invoice-title-mode* "test")
            (*worker-control* (make-worker-control))
            (started (get-universal-time)))
       (when (or (directory-overlap-p root live-root) (directory-overlap-p root *spool-directory*))
@@ -242,6 +249,7 @@ machine, durable outbox and two response consumers. Existing spool resumes."
   (let* ((*inbox-directory* (absolute-directory root :create t))
          (*spool-directory* (absolute-directory *spool-directory* :create t))
          (*invoice-title-suffix* "[LIVE]")
+         (*invoice-title-mode* "live")
          (*worker-control* (make-worker-control))
          (profiles (enabled-profiles-required)))
     (when (or (probe-file (merge-pathnames "range-run.json" *inbox-directory*))

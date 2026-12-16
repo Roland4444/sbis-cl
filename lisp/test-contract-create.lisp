@@ -2,13 +2,8 @@
 (defvar *contract-title-suffix* nil)
 (defvar *contract-range-return-status* nil)
 (defun contract-range-validate-suffix (suffix)
-  (when suffix
-    (unless (and (stringp suffix)
-                 (cl-ppcre:scan "^\\[TEST-[0-9]{2}\\.[0-9]{2}\\]$" suffix)
-                 (= (length suffix) 12)
-                 (date-iso (format nil "~A.2000" (subseq suffix 6 11))))
-      (error "Contract test suffix must be [TEST-DD.MM]")))
-  suffix)
+  ;; Same opaque title-text constraints as invoices; no date or prefix parsing.
+  (normalize-title-suffix suffix))
 
 ;; Only for explicit contract-lab probes. No changes to the invoice watcher/outbox.
 ;; Load after test-contract.lisp. Rust must run with --contract-test.
@@ -76,7 +71,8 @@
 
 (defun contract-send-probe (body &key (timeout 690))
   "Send previously validated exact bytes; no automatic retry after timeout."
-  (let* ((*spool-directory* (absolute-directory *spool-directory* :create t))
+  (let* ((*worker-control* (make-worker-control))
+         (*spool-directory* (absolute-directory *spool-directory* :create t))
          (id (format nil "contract-create-~D-~D-~D" (get-universal-time) (sb-posix:getpid) (get-internal-real-time)))
          (saved (spool-path (format nil "contract-probes/~A.request.pb" id))))
     (validate-rabbit-config)

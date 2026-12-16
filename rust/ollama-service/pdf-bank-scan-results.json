@@ -1,0 +1,431 @@
+{
+  "elapsed_ms": 102546,
+  "invoice_ready": 1,
+  "passed": 1,
+  "results": [
+    {
+      "actual": {
+        "_combo": {
+          "bank_recovery": {
+            "account": "40702810606470000072",
+            "bik": "044525411",
+            "corr_account": "30101810145250000411",
+            "source": "ocr",
+            "status": "verified",
+            "supplier_inn": "3015115916",
+            "treasury_eks": null
+          },
+          "classification": "invoice",
+          "decision": "accepted_with_warnings",
+          "errors": {
+            "text": "PDF has no usable native text"
+          },
+          "methods": {
+            "ocr": {
+              "amount_rub": "1485000.00",
+              "currency": "RUB",
+              "document_type": "invoice",
+              "invoice_date": "2026-12-09",
+              "invoice_number": "11-24/26",
+              "payer_inn": "3000011270",
+              "supplier_account": null,
+              "supplier_bank": null,
+              "supplier_bik": "044525411",
+              "supplier_corr_account": "30101810145250000411",
+              "supplier_inn": "3015115916"
+            },
+            "regex": {
+              "currency": "RUB"
+            },
+            "vision": {
+              "amount_rub": "1485000.00",
+              "currency": "RUB",
+              "document_type": "invoice",
+              "invoice_date": "2026-12-09",
+              "invoice_number": "11-24/26",
+              "payer_inn": "3000011270",
+              "supplier_account": "30010180145250000411",
+              "supplier_bank": "Банк ВТБ",
+              "supplier_bik": "044525411",
+              "supplier_corr_account": null,
+              "supplier_inn": "3015115916"
+            }
+          },
+          "native_role_anchor": false,
+          "quorum": 1,
+          "regex_conflict_veto": false,
+          "regex_source": "ocr",
+          "tie_breaker": "regex",
+          "unresolved": [],
+          "votes": {
+            "amount_rub": {
+              "accepted": "1485000.00",
+              "candidates": {
+                "1485000.00": [
+                  "ocr",
+                  "vision"
+                ]
+              },
+              "leader": "1485000.00"
+            },
+            "cost_article": {
+              "accepted": null,
+              "candidates": {},
+              "leader": null
+            },
+            "currency": {
+              "accepted": "RUB",
+              "candidates": {
+                "RUB": [
+                  "ocr",
+                  "vision",
+                  "regex"
+                ]
+              },
+              "leader": "RUB"
+            },
+            "document_type": {
+              "accepted": "invoice",
+              "candidates": {
+                "invoice": [
+                  "ocr",
+                  "vision"
+                ]
+              },
+              "leader": "invoice"
+            },
+            "handwritten_note": {
+              "accepted": null,
+              "candidates": {},
+              "leader": null
+            },
+            "invoice_date": {
+              "accepted": "2026-12-09",
+              "candidates": {
+                "2026-12-09": [
+                  "ocr",
+                  "vision"
+                ]
+              },
+              "leader": "2026-12-09"
+            },
+            "invoice_number": {
+              "accepted": "11-24/26",
+              "candidates": {
+                "11-24/26": [
+                  "ocr",
+                  "vision"
+                ]
+              },
+              "leader": "11-24/26"
+            },
+            "payer_inn": {
+              "accepted": "3000011270",
+              "candidates": {
+                "3000011270": [
+                  "ocr",
+                  "vision"
+                ]
+              },
+              "leader": "3000011270"
+            },
+            "payment_description": {
+              "accepted": null,
+              "candidates": {},
+              "leader": null
+            },
+            "payment_purpose": {
+              "accepted": null,
+              "candidates": {},
+              "leader": null
+            },
+            "stated_contract_date": {
+              "accepted": null,
+              "candidates": {},
+              "leader": null
+            },
+            "stated_contract_number": {
+              "accepted": null,
+              "candidates": {},
+              "leader": null
+            },
+            "supplier_account": {
+              "accepted": "40702810606470000072",
+              "bank_recovery_source": "ocr",
+              "candidates": {
+                "30010180145250000411": [
+                  "vision"
+                ]
+              },
+              "leader": "30010180145250000411"
+            },
+            "supplier_bank": {
+              "accepted": null,
+              "bank_recovery_source": "ocr",
+              "candidates": {
+                "Банк ВТБ": [
+                  "vision"
+                ]
+              },
+              "leader": "Банк ВТБ"
+            },
+            "supplier_bik": {
+              "accepted": "044525411",
+              "bank_recovery_source": "ocr",
+              "candidates": {
+                "044525411": [
+                  "ocr",
+                  "vision"
+                ]
+              },
+              "leader": "044525411"
+            },
+            "supplier_corr_account": {
+              "accepted": "30101810145250000411",
+              "bank_recovery_source": "ocr",
+              "candidates": {
+                "30101810145250000411": [
+                  "ocr"
+                ]
+              },
+              "leader": "30101810145250000411"
+            },
+            "supplier_inn": {
+              "accepted": "3015115916",
+              "candidates": {
+                "3015115916": [
+                  "ocr",
+                  "vision"
+                ]
+              },
+              "leader": "3015115916"
+            },
+            "supplier_kpp": {
+              "accepted": null,
+              "candidates": {},
+              "leader": null
+            }
+          },
+          "warnings": [
+            {
+              "accepted": "1485000.00",
+              "candidates": {
+                "1485000.00": [
+                  "ocr",
+                  "vision"
+                ]
+              },
+              "field": "amount_rub",
+              "invalid_sources": [],
+              "reasons": [
+                "low_agreement"
+              ],
+              "sources": [
+                "ocr",
+                "vision"
+              ]
+            },
+            {
+              "accepted": "invoice",
+              "candidates": {
+                "invoice": [
+                  "ocr",
+                  "vision"
+                ]
+              },
+              "field": "document_type",
+              "invalid_sources": [],
+              "reasons": [
+                "low_agreement"
+              ],
+              "sources": [
+                "ocr",
+                "vision"
+              ]
+            },
+            {
+              "accepted": "2026-12-09",
+              "candidates": {
+                "2026-12-09": [
+                  "ocr",
+                  "vision"
+                ]
+              },
+              "field": "invoice_date",
+              "invalid_sources": [],
+              "reasons": [
+                "low_agreement"
+              ],
+              "sources": [
+                "ocr",
+                "vision"
+              ]
+            },
+            {
+              "accepted": "11-24/26",
+              "candidates": {
+                "11-24/26": [
+                  "ocr",
+                  "vision"
+                ]
+              },
+              "field": "invoice_number",
+              "invalid_sources": [],
+              "reasons": [
+                "low_agreement"
+              ],
+              "sources": [
+                "ocr",
+                "vision"
+              ]
+            },
+            {
+              "accepted": "3000011270",
+              "candidates": {
+                "3000011270": [
+                  "ocr",
+                  "vision"
+                ]
+              },
+              "field": "payer_inn",
+              "invalid_sources": [],
+              "reasons": [
+                "low_agreement"
+              ],
+              "sources": [
+                "ocr",
+                "vision"
+              ]
+            },
+            {
+              "accepted": "30010180145250000411",
+              "candidates": {
+                "30010180145250000411": [
+                  "vision"
+                ]
+              },
+              "field": "supplier_account",
+              "invalid_sources": [],
+              "reasons": [
+                "single_source"
+              ],
+              "sources": [
+                "vision"
+              ]
+            },
+            {
+              "accepted": "Банк ВТБ",
+              "candidates": {
+                "Банк ВТБ": [
+                  "vision"
+                ]
+              },
+              "field": "supplier_bank",
+              "invalid_sources": [],
+              "reasons": [
+                "single_source"
+              ],
+              "sources": [
+                "vision"
+              ]
+            },
+            {
+              "accepted": "044525411",
+              "candidates": {
+                "044525411": [
+                  "ocr",
+                  "vision"
+                ]
+              },
+              "field": "supplier_bik",
+              "invalid_sources": [],
+              "reasons": [
+                "low_agreement"
+              ],
+              "sources": [
+                "ocr",
+                "vision"
+              ]
+            },
+            {
+              "accepted": "30101810145250000411",
+              "candidates": {
+                "30101810145250000411": [
+                  "ocr"
+                ]
+              },
+              "field": "supplier_corr_account",
+              "invalid_sources": [],
+              "reasons": [
+                "single_source"
+              ],
+              "sources": [
+                "ocr"
+              ]
+            },
+            {
+              "accepted": "3015115916",
+              "candidates": {
+                "3015115916": [
+                  "ocr",
+                  "vision"
+                ]
+              },
+              "field": "supplier_inn",
+              "invalid_sources": [],
+              "reasons": [
+                "low_agreement"
+              ],
+              "sources": [
+                "ocr",
+                "vision"
+              ]
+            },
+            {
+              "error": "PDF has no usable native text",
+              "method": "text",
+              "reasons": [
+                "method_failed"
+              ]
+            },
+            {
+              "field": "supplier_account",
+              "reasons": [
+                "source_verified_bank_recovery"
+              ],
+              "source": "ocr"
+            }
+          ]
+        },
+        "amount_rub": "1485000.00",
+        "currency": "RUB",
+        "document_type": "invoice",
+        "invoice_date": "2026-12-09",
+        "invoice_number": "11-24/26",
+        "payer_inn": "3000011270",
+        "supplier_account": "40702810606470000072",
+        "supplier_bank": null,
+        "supplier_bik": "044525411",
+        "supplier_corr_account": "30101810145250000411",
+        "supplier_inn": "3015115916"
+      },
+      "bank_ok": true,
+      "elapsed_ms": 102543,
+      "error": null,
+      "expected": {
+        "account": "40702810606470000072",
+        "bik": "044525411",
+        "corr": "30101810145250000411",
+        "eks": null,
+        "id": 48,
+        "number": "11-24/26",
+        "payer_inn": "3000011270",
+        "supplier_inn": "3015115916"
+      },
+      "invoice_ready": true,
+      "item_id": 48,
+      "number": "11-24/26"
+    }
+  ],
+  "total": 1
+}

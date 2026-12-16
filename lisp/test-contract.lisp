@@ -263,7 +263,8 @@
 
 (defun contract-recognize-text (c text &key (timeout 690))
   "Recognize text extracted in this run; no CRM write. Optional expected fields are assertions."
-  (let* ((*spool-directory* (absolute-directory *spool-directory* :create t))
+  (let* ((*worker-control* (make-worker-control))
+         (*spool-directory* (absolute-directory *spool-directory* :create t))
          (timeout (contract-effective-timeout text timeout))
          (ai-timeout (min *contract-ai-max-timeout-seconds*
                           (max 5 (- timeout *contract-amqp-margin-seconds*))))

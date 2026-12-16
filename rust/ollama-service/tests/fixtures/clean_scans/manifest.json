@@ -1,0 +1,90 @@
+[
+  {
+    "id": 10,
+    "kind": "synthetic_scan",
+    "dpi": 180,
+    "pages": 1,
+    "bytes": 195330,
+    "native_text_chars": 0
+  },
+  {
+    "id": 12,
+    "kind": "synthetic_scan",
+    "dpi": 180,
+    "pages": 1,
+    "bytes": 381243,
+    "native_text_chars": 0
+  },
+  {
+    "id": 14,
+    "kind": "synthetic_scan",
+    "dpi": 180,
+    "pages": 1,
+    "bytes": 291857,
+    "native_text_chars": 0
+  },
+  {
+    "id": 48,
+    "kind": "real_scan",
+    "dpi": null,
+    "pages": 2,
+    "bytes": 2891153,
+    "native_text_chars": 0
+  },
+  {
+    "id": 60,
+    "kind": "synthetic_scan",
+    "dpi": 180,
+    "pages": 1,
+    "bytes": 381534,
+    "native_text_chars": 0
+  },
+  {
+    "id": 62,
+    "kind": "synthetic_scan",
+    "dpi": 180,
+    "pages": 1,
+    "bytes": 296143,
+    "native_text_chars": 0
+  },
+  {
+    "id": 64,
+    "kind": "synthetic_scan",
+    "dpi": 180,
+    "pages": 2,
+    "bytes": 675470,
+    "native_text_chars": 0
+  },
+  {
+    "id": 66,
+    "kind": "synthetic_scan",
+    "dpi": 180,
+    "pages": 1,
+    "bytes": 221921,
+    "native_text_chars": 0
+  },
+  {
+    "id": 68,
+    "kind": "synthetic_scan",
+    "dpi": 180,
+    "pages": 1,
+    "bytes": 249114,
+    "native_text_chars": 0
+  },
+  {
+    "id": 70,
+    "kind": "synthetic_scan",
+    "dpi": 180,
+    "pages": 2,
+    "bytes": 607411,
+    "native_text_chars": 0
+  },
+  {
+    "id": 72,
+    "kind": "synthetic_scan",
+    "dpi": 180,
+    "pages": 1,
+    "bytes": 199511,
+    "native_text_chars": 0
+  }
+]

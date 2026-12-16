@@ -37,7 +37,7 @@ pub async fn connect() -> Result<Connection> {
     if !url.starts_with("amqps://") {
         bail!("AMQPS required");
     }
-    Connection::connect(&url, ConnectionProperties::default().with_tokio())
+    Connection::connect(&url, ConnectionProperties::default())
         .await
         .map_err(|_| anyhow::anyhow!("AMQPS connection failed; check host, CA, credentials, vhost"))
 }

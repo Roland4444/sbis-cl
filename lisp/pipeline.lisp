@@ -103,6 +103,7 @@
 ;; Bound only by the scanner of a date-range run. Persisted in each job so
 ;; asynchronous AI replies and restarts never lose the title suffix.
 (defvar *invoice-title-suffix* nil)
+(defvar *invoice-title-mode* "test")
 (defun normalize-title-suffix (suffix)
   (unless (or (null suffix) (stringp suffix)) (error "Suffix must be a string or NIL"))
   (when (and suffix (or (> (length suffix) 100)
@@ -111,7 +112,8 @@
   (nonblank suffix))
 (defun invoice-title (meta fields)
   (let ((suffix (normalize-title-suffix (jget meta "title_suffix"))))
-    (if (equal suffix "[LIVE]")
+    (if (equal (or (jget meta "title_mode")
+                   (if (equal suffix "[LIVE]") "live" "test")) "live")
         (format nil "[LIVE] ~A — №~A" (jget fields "supplier_name")
                 (jget fields "invoice_number"))
         (format nil "[TEST] ~A — №~A~@[ ~A~]" (jget fields "supplier_name")
@@ -523,7 +525,7 @@
     (let ((meta (json-object "profile" profile "document_id" (jget manifest "document_id") "attachment_id" aid
                              "document_type" (jget manifest "document_type") "document_name" (jget manifest "document_name")
                              "source_member" name "source_digest" digest "xml_format" format
-                             "title_suffix" *invoice-title-suffix*
+                             "title_suffix" *invoice-title-suffix* "title_mode" *invoice-title-mode*
                              "file_member" (if ext name (and pdf (zip-member-name pdf)))
                              "file_name" (if ext (zip-leaf name) (and pdf (zip-leaf (zip-member-name pdf))))
                              "file_sha256" (and ext src-bytes (sha256 src-bytes))
@@ -877,8 +879,7 @@
                      (every (lambda (k) (equal (jget old k) (gethash k expected)))
                             '("parent_job" "parent_pdf_sha256" "first_page" "last_page" "expected_number" "expected_date"))
                      (equal (jget old "pdf_sha256") digest)
-                     (equal digest (sha256 (read-octets file)))
-                     )
+                     (equal digest (sha256 (read-octets file))))
           (error "Existing split child differs: ~A" id)))
       (return-from stage-split-child id))
     (let ((child (json-object)))

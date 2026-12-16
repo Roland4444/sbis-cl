@@ -1,0 +1,43 @@
+[
+  {
+    "filename": "счет 316.xls",
+    "kind": "invoice",
+    "text_file": "316.txt",
+    "number": "00316-Декабрь/26",
+    "date": "2026-12-07",
+    "amount": 8936.17,
+    "supplier_inn": "301600044049",
+    "payer_inn": "3000011640",
+    "account": "40802810326390000672",
+    "bik": "046015207",
+    "corr": "30101810500000000207"
+  },
+  {
+    "filename": "Счет на оплату № 78 от 10 декабря 2026 г.xlsx",
+    "kind": "invoice",
+    "text_file": "78.txt",
+    "number": "78",
+    "date": "2026-12-10",
+    "amount": 55000,
+    "supplier_inn": "3016046133",
+    "payer_inn": "3000011640",
+    "account": "40702810430000079711",
+    "bik": "040349602",
+    "corr": "30101810100000000602"
+  },
+  {
+    "filename": "акт 2166.xls",
+    "kind": "unsupported",
+    "text_file": "act2166.txt"
+  },
+  {
+    "filename": "Акт об оказании услуг № 53 от 10 декабря 2026 г.xlsx",
+    "kind": "unsupported",
+    "text_file": "act53.txt"
+  },
+  {
+    "filename": "Акт об оказании услуг № 54 от 10 декабря 2026 г.xlsx",
+    "kind": "unsupported",
+    "text_file": "act54.txt"
+  }
+]

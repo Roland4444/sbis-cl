@@ -9,8 +9,11 @@
                       (declare (ignore ss mm hh))
                       (format nil "~4,'0D-~2,'0D-~2,'0D" y m d))))))
 
+(defvar *range-title-suffix* :daily)
 (defun contract-range-suffix (day)
-  (format nil "[TEST-~A.~A]" (subseq day 8 10) (subseq day 5 7)))
+  (if (eq *range-title-suffix* :daily)
+      (format nil "[TEST-~A.~A]" (subseq day 8 10) (subseq day 5 7))
+      *range-title-suffix*))
 
 (defun contract-range-explicit-p (s)
   (and (stringp s)
@@ -34,14 +37,15 @@
     (when (or (probe-file p) (uiop:directory-exists-p p)) (error "Contract range directory already exists; choose a NEW directory: ~A" p))
     (absolute-directory p :create t)))
 
-(defun test-create-contracts-from-range (dates &key directory (timeout 690) (create nil))
+(defun test-create-contracts-from-range (dates &key directory (timeout 690) (create nil) (suffix :daily))
   "Fresh SBIS downloads, inclusive dates, one downloader for enabled profiles.
    Profile selection is exclusively enabled-profiles-required, in config order.
    Explicit :CREATE T writes test contracts via existing probe validation.
    Process ready ZIP+manifest pairs while downloading; no invoice requests.
    No prior archive input, no automatic retry after uncertain publication."
   (unless (and (integerp timeout) (plusp timeout)) (error "Invalid per-request timeout"))
-  (let* ((days (contract-range-days dates))
+  (let* ((*range-title-suffix* (if (eq suffix :daily) :daily (normalize-title-suffix suffix)))
+         (days (contract-range-days dates))
          (profiles (enabled-profiles-required))
          (started (get-universal-time))
          (*spool-directory* (absolute-directory *spool-directory* :create t))
@@ -204,7 +208,10 @@
   (assert (equal (contract-range-days '("31.12.2026" "02.01.2027"))
                  '("2026-12-31" "2027-01-01" "2027-01-02")))
   (assert (equal (contract-range-validate-suffix (contract-range-suffix "2026-12-07")) "[TEST-07.12]"))
-  (assert (handler-case (progn (contract-range-validate-suffix "[TEST-32.12]") nil) (error () t)))
+  (dolist (suffix '("[TEST-32.12]" "[TRANSPORT-TEST]" "Произвольный суффикс"))
+    (assert (equal (contract-range-validate-suffix suffix) suffix)))
+  (assert (null (contract-range-validate-suffix nil)))
+  (assert (handler-case (progn (contract-range-validate-suffix 42) nil) (error () t)))
   (assert (handler-case (progn (contract-range-days '("11.12.2026" "07.12.2026")) nil) (error () t)))
   (let* ((m (json-object "document_type" "СчетВх"))
          (a (json-object "id" "a" "name" "ДС ОКТА.docx"))

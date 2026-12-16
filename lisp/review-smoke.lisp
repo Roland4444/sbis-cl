@@ -194,7 +194,7 @@
            (key (pathname-name p))
            (id (text-field (decode-flat b) 1))
            (marker
-             (smoke-path (format nil "sent/~A-~A" typ key))))
+             (smoke-path (format nil "sent/~A-~A.ok" typ key))))
       (unless (probe-file marker)
         (confirmed-publish
          *smoke-req* *smoke-res* typ id b)
@@ -217,7 +217,7 @@
            (probe-file
             (smoke-path
              (format nil
-                     "sent/ReviewReceipt-review-smoke-~A--review-1--decision"
+                     "sent/ReviewReceipt-review-smoke-~A--review-1--decision.ok"
                      k))))
          '("invoice" "contract"))
       (format t "~&[PASS] Both decisions stored and receipts published. No CRM.~%")

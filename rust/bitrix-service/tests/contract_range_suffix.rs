@@ -38,8 +38,17 @@ fn long_title_keeps_suffix(){
 #[test]
 fn invalid_and_production_suffix_rejected(){
     let m=Mapping::parse(DSL).unwrap();let mut c=fixture();
-    for x in ["", "[LIVE]", "[TEST-32.12]", "[TEST-07.13]", "[TEST-7.12]"] {
-        c.test_title_suffix=Some(x.into());assert!(m.render(&c,None).is_err());
+    for x in ["[LIVE]", "[TEST-32.12]", "[TEST-07.13]", "[TEST-7.12]", "[TRANSPORT-TEST]", "Проверка 1"] {
+        c.test_title_suffix=Some(x.into());
+        let fields=m.render(&c,None).unwrap();
+        assert!(fields["title"].as_str().unwrap().ends_with(format!(" {x}").as_str()));
+        assert_eq!(source_id(&c),source_id(&fixture()));
+        assert_eq!(dedup_key(&c),dedup_key(&fixture()));
+    }
+    c.test_title_suffix=Some(String::new());
+    assert_eq!(m.render(&c,None).unwrap()["title"],m.render(&fixture(),None).unwrap()["title"]);
+    for x in ["bad\nline".to_owned(), "x".repeat(101)] {
+        c.test_title_suffix=Some(x);assert!(m.render(&c,None).is_err());
     }
     let prod=DSL.replace("1140 74","1078 38").replace("DT1140_74:NEW","DT1078_38:NEW").replace("ufCrm52","ufCrm24");
     c.test_title_suffix=Some("[TEST-07.12]".into());
