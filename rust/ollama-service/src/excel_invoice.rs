@@ -1,4 +1,4 @@
-//! Native spreadsheet cell text, prepared by the Lisp Calc reader.
+//! Native Office invoice text, prepared by the shared Lisp Office reader.
 //! No PDF renderer, OCR, image input, or VISION model is involved.
 use super::{bank_recovery, chat, document_prompt, AiRequest};
 use anyhow::{ensure, Context, Result};
@@ -53,23 +53,26 @@ fn invoice_header(text: &str) -> Option<(String, String)> {
     unique
 }
 
-fn apply_excel_header(fields: &mut Value, text: &str) {
+fn apply_office_header(fields: &mut Value, text: &str, word: bool) {
+    let key = if word { "word_header" } else { "excel_header" };
+    let source = if word { "word_text" } else { "excel_cells" };
     if let Some((number, date)) = invoice_header(text) {
         let old_number = fields["invoice_number"].clone();
         let old_date = fields["invoice_date"].clone();
         fields["invoice_number"] = json!(number);
         fields["invoice_date"] = json!(date);
         let corrected = old_number != fields["invoice_number"] || old_date != fields["invoice_date"];
-        fields["_combo"]["excel_header"] = json!({"status":"verified","source":"excel_cells","number":fields["invoice_number"],"date":fields["invoice_date"],"model_number":old_number,"model_date":old_date,"corrected":corrected});
+        fields["_combo"][key] = json!({"status":"verified","source":source,"number":fields["invoice_number"],"date":fields["invoice_date"],"model_number":old_number,"model_date":old_date,"corrected":corrected});
         if corrected {
             if let Some(warnings) = fields["_combo"]["warnings"].as_array_mut() {
-                warnings.push(json!({"reasons":["source_verified_excel_header"],"fields":["invoice_number","invoice_date"]}));
+                let reason = if word { "source_verified_word_header" } else { "source_verified_excel_header" };
+                warnings.push(json!({"reasons":[reason],"fields":["invoice_number","invoice_date"]}));
             }
         }
     } else {
         // Do not publish a model-generated date/number when no unique,
         // valid source title has been identified. Preserve diagnostics.
-        fields["_combo"]["excel_header"] = json!({"status":"unverified","reason":"missing_invalid_or_conflicting_invoice_header","model_number":fields["invoice_number"],"model_date":fields["invoice_date"]});
+        fields["_combo"][key] = json!({"status":"unverified","reason":"missing_invalid_or_conflicting_invoice_header","model_number":fields["invoice_number"],"model_date":fields["invoice_date"]});
         fields["invoice_number"] = Value::Null;
         fields["invoice_date"] = Value::Null;
         fields["document_type"] = json!("unknown");
@@ -83,7 +86,7 @@ fn apply_excel_header(fields: &mut Value, text: &str) {
     }
 }
 
-fn finalize(fields: &mut Value, text: &str) {
+fn finalize_office(fields: &mut Value, text: &str, word: bool) {
     if fields["document_type"] != "invoice" { return; }
     let roles_present = ["supplier_inn", "payer_inn"].iter().all(|key| {
         fields[*key].as_str().is_some_and(|s| matches!(s.len(),10|12) && source_has_number(text,s))
@@ -94,30 +97,51 @@ fn finalize(fields: &mut Value, text: &str) {
         return;
     }
     bank_recovery::apply(fields, Some(text), None);
-    apply_excel_header(fields, text);
+    apply_office_header(fields, text, word);
+}
+
+#[cfg(test)]
+fn finalize(fields: &mut Value, text: &str) {
+    finalize_office(fields, text, false);
+}
+#[cfg(test)]
+fn apply_excel_header(fields: &mut Value, text: &str) {
+    apply_office_header(fields, text, false);
+}
+
+fn office_invoice_word(name: &str) -> Option<bool> {
+    let name = name.to_ascii_lowercase();
+    if name.ends_with(".doc") || name.ends_with(".docx") { Some(true) }
+    else if name.ends_with(".xls") || name.ends_with(".xlsx") { Some(false) }
+    else { None }
 }
 
 pub(super) async fn recognize(c: &reqwest::Client, base: &str, model: &str, r: &mut AiRequest, id: &str) -> Result<Value> {
-    ensure!(r.images.is_empty(), "Excel input must not contain images");
-    let name = r.document_name.as_deref().context("missing Excel filename")?.to_ascii_lowercase();
-    ensure!(name.ends_with(".xls") || name.ends_with(".xlsx"), "text/plain invoice route is reserved for Excel");
-    let bytes = r.document_content.as_ref().context("missing Excel cell text")?;
-    let text = std::str::from_utf8(bytes).context("Excel cell text is not UTF-8")?.to_owned();
-    ensure!(!text.trim().is_empty() && text.chars().count() <= 10000, "Excel text empty or exceeds context budget");
+    ensure!(r.images.is_empty(), "Office input must not contain images");
+    let name = r.document_name.as_deref().context("missing Office filename")?;
+    let word = office_invoice_word(name).context("text/plain invoice route requires DOC/DOCX/XLS/XLSX")?;
+    let bytes = r.document_content.as_ref().context("missing Office text")?;
+    let text = std::str::from_utf8(bytes).context("Office text is not UTF-8")?.to_owned();
+    ensure!(!text.trim().is_empty() && text.chars().count() <= 10000, "Office text empty or exceeds context budget");
     let mut schema: Value = serde_json::from_str(r.json_schema.as_deref().context("missing invoice schema")?)?;
-    ensure!(bank_recovery::basic_invoice(&schema), "Excel route requires basic invoice schema");
+    ensure!(bank_recovery::basic_invoice(&schema), "Office route requires basic invoice schema");
     bank_recovery::strengthen(&mut schema,&mut r.system_prompt);
-    r.system_prompt.push_str("\nИсточник — значения ячеек Excel, строки и табуляция разделяют ячейки. Это не OCR. Читай все листы. Номер счета бери из заголовка; если год указан двумя цифрами, нормализуй дату в YYYY-MM-DD только когда век однозначен из документа. Для итоговой суммы используй числовую сумму к оплате рядом с суммой прописью, а не отдельную строку товара или НДС. Если документ содержит акт, УПД или договор, а не счет на оплату, верни unsupported. Не подставляй реквизиты из имени файла или манифеста.");
+    r.system_prompt.push_str(if word {
+        "\nИсточник — текст оригинала Word, включая абзацы и таблицы. Это не OCR. Читай весь документ."
+    } else {
+        "\nИсточник — значения ячеек Excel, строки и табуляция разделяют ячейки. Это не OCR. Читай все листы."
+    });
+    r.system_prompt.push_str(" Номер счета бери из заголовка; если год указан двумя цифрами, нормализуй дату в YYYY-MM-DD только когда век однозначен из документа. Для итоговой суммы используй числовую сумму к оплате рядом с суммой прописью, а не отдельную строку товара или НДС. Если документ содержит акт, УПД или договор, а не счет на оплату, верни unsupported. Не подставляй реквизиты из имени файла или манифеста.");
     r.json_schema = Some(serde_json::to_string(&schema)?);
     let prompt = document_prompt(r, Some(&text));
-    println!("[EXCEL TEXT] id={id} chars={} images=0 OCR=false VISION=false",text.chars().count());
+    println!("[OFFICE TEXT] id={id} word={word} chars={} images=0 OCR=false VISION=false",text.chars().count());
     let mut response = chat(c,base,model,r,id,prompt,Vec::new()).await?;
-    let raw = response.pointer("/message/content").and_then(Value::as_str).context("missing Excel model output")?;
-    let mut fields: Value = serde_json::from_str(raw).context("invalid Excel invoice JSON")?;
-    ensure!(fields.is_object(), "Excel invoice result must be JSON object");
-    finalize(&mut fields,&text);
+    let raw = response.pointer("/message/content").and_then(Value::as_str).context("missing Office model output")?;
+    let mut fields: Value = serde_json::from_str(raw).context("invalid Office invoice JSON")?;
+    ensure!(fields.is_object(), "Office invoice result must be JSON object");
+    finalize_office(&mut fields,&text,word);
     response["message"]["content"] = json!(serde_json::to_string(&fields)?);
-    println!("[EXCEL BANK] id={id} status={} document_type={}",fields["_combo"]["bank_recovery"]["status"],fields["document_type"]);
+    println!("[OFFICE BANK] id={id} word={word} status={} document_type={}",fields["_combo"]["bank_recovery"]["status"],fields["document_type"]);
     Ok(response)
 }
 
@@ -218,4 +242,20 @@ mod tests {
         println!("[EXCEL SUMMARY] {passed}/{} {}",rows.len(),path.display());
         assert_eq!(passed,rows.len(),"see excel-native-results.json");
     }
+}
+
+#[cfg(test)]
+#[test]
+fn unified_document_word_header() {
+    assert_eq!(office_invoice_word("a.DOC"), Some(true));
+    assert_eq!(office_invoice_word("a.docx"), Some(true));
+    assert_eq!(office_invoice_word("a.xlsx"), Some(false));
+    assert_eq!(office_invoice_word("a.pdf"), None);
+    let mut fields = json!({"document_type":"invoice","invoice_number":"999","invoice_date":"2020-01-01","_combo":{"warnings":[]}});
+    apply_office_header(&mut fields, "Счет № 7 от 17.12.2026\n", true);
+    assert_eq!(fields["invoice_number"], "7");
+    assert_eq!(fields["invoice_date"], "2026-12-17");
+    assert_eq!(fields["_combo"]["word_header"]["status"], "verified");
+    apply_office_header(&mut fields, "Договор № 7 от 17.12.2026", true);
+    assert_eq!(fields["document_type"], "unknown");
 }

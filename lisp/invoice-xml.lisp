@@ -1,4 +1,63 @@
 (in-package #:sbis-service)
+;; Canonical codes shared with the CRM enum and the manual review form.
+(defun invoice-vat-code (raw)
+  (when (nonblank raw)
+    (let ((s (string-downcase (remove-if (lambda (c) (member (char-code c) '(9 10 13 32 160 8239))) raw))))
+      (cond ((member s '("безндс" "exempt") :test #'equal) "exempt")
+            ((member s '("0" "5" "7" "10" "20" "22") :test #'equal) (concatenate 'string s "%"))
+            ((member s '("0%" "5%" "7%" "10%" "20%" "22%") :test #'equal) s)))))
+(defun invoice-vat-required (fields)
+  (unless (member (jget fields "vat_code") '("0%" "5%" "7%" "10%" "20%" "22%" "exempt") :test #'equal)
+    (error "Invoice VAT missing, mixed or unverified; manual review required"))
+  fields)
+(defun xml-invoice-vat (ctx row-path &rest relative-paths)
+  ;; Require one explicit supported rate on every row; alternative attribute
+  ;; names must agree if both are present. No summing or guessing.
+  (let ((rows (xml-select-nodes ctx row-path)))
+    (when rows
+      (let ((rates
+              (loop for row in rows
+                    collect (let* ((values (loop for path in relative-paths
+                                                append (xml-values row (cons (car (last row-path)) path))))
+                                   (codes (mapcar #'invoice-vat-code values)))
+                              (when (and codes (every #'identity codes)
+                                         (= (length (remove-duplicates codes :test #'equal)) 1))
+                                (first codes))))))
+        (when (and (every #'identity rates)
+                   (= (length (remove-duplicates rates :test #'equal)) 1))
+          (first rates))))))
+(defun xml-tensor-invoice-vat (ctx row-path)
+  ;; Tensor/СБИС ЭДОСч 3.01: the line tax may be represented as
+  ;; <НДС Сумма="142.86" Ставка="5" ТипСтавки="процент"/>.
+  ;; Retain the old flat attributes, but require all explicit values to agree.
+  (let ((rows (xml-select-nodes ctx row-path))
+        (row-tag (car (last row-path))))
+    (when (and rows
+               (every
+                (lambda (row)
+                  (let ((nodes (xml-select-nodes row (list row-tag "НДС"))))
+                    (cond
+                      ((null nodes) t)
+                      ((cdr nodes) nil) ; more than one tax node is ambiguous
+                      (t
+                       (let* ((node (first nodes))
+                              (raw (xml-attribute node "Ставка"))
+                              (kind (xml-attribute node "ТипСтавки"))
+                              (code (invoice-vat-code raw)))
+                         (cond
+                           ;; An amount-only legacy node does not provide a
+                           ;; rate: a valid flat rate is still required below.
+                           ((and (null raw) (null kind)) t)
+                           ((null code) nil)
+                           ((null kind) t)
+                           ((string-equal (nonblank kind) "процент")
+                            (not (equal code "exempt")))
+                           ((string-equal (nonblank kind) "текст")
+                            (equal code "exempt"))
+                           (t nil)))))))
+                rows))
+      (xml-invoice-vat ctx row-path '("@СтавкаНДС") '("@НалСт")
+                       '("НДС" "@Ставка")))))
 (defun xml-first (ctx &rest paths) (some (lambda (p) (xml-string ctx p)) paths))
 (defun rub-currency (s) (when (member s '("643" "RUB" "руб.") :test #'string-equal) "RUB"))
 (defun xml-field-map (ctx prefix fields)
@@ -32,7 +91,8 @@
          (contract-date (xml-filter-attribute "Параметр" "Имя" "ДоговорДата")))
     (setf (gethash "stated_contract_number" f) (xml-string ctx (append prefix (list contract-number "@Значение")))
           (gethash "stated_contract_date" f) (xml-string ctx (append prefix (list contract-date "@Значение")))
-          (gethash "payment_description" f) (xml-join ctx (append prefix '("ТаблДок" "СтрТабл" "@Название"))))
+          (gethash "payment_description" f) (xml-join ctx (append prefix '("ТаблДок" "СтрТабл" "@Название")))
+          (gethash "vat_code" f) (xml-tensor-invoice-vat ctx (append prefix '("ТаблДок" "СтрТабл"))))
     (xml-normalize f)))
 (defun parse-taxlike-invoice (ctx format)
   (let* ((knd (string= format "knd1110379"))
@@ -58,6 +118,9 @@
             (gethash "stated_contract_date" f) (x (list "Основание" contract "@РеквДатаДок"))
             (gethash "amount_kopecks" f) (xml-string ctx (if knd (append prefix '("ВсегоОпл" "@СтТовУчНалВсего")) '("Файл" "Документ" "ТаблСчет" "ВсегоОпл" "@СтТовУчНалВсего")))
             (gethash "payment_description" f) (xml-join ctx (if knd (append prefix '("СведТовЦенПок" "@НаимТов")) '("Файл" "Документ" "ТаблСчет" "СведТов" "@НаимТов")))))
+    (setf (gethash "vat_code" f)
+          (xml-invoice-vat ctx (if knd (append prefix '("СведТовЦенПок")) '("Файл" "Документ" "ТаблСчет" "СведТов"))
+                           '("@НалСт") '("НалСт")))
     (xml-normalize f)))
 (defun parse-commerceml (ctx)
   (let* ((doc '("c:КоммерческаяИнформация" "c:Документ"))
@@ -79,6 +142,10 @@
             (apply #'xml-first ctx (mapcar (lambda (p) (append (second entry) p)) (cddr entry)))))
     ;; Document/Summa already includes the payable total; do not add VAT again.
     (setf (gethash "payment_description" f) (xml-join ctx (append doc '("c:Товары" "c:Товар" "c:Наименование"))))
+    (setf (gethash "vat_code" f)
+          (xml-invoice-vat ctx (append doc '("c:Товары" "c:Товар"))
+                           '("c:СтавкиНалогов" "c:СтавкаНалога" "c:Ставка")
+                           (list "c:Налоги" (xml-filter-child-text "c:Налог" "c:Наименование" "НДС") "c:Ставка")))
     (xml-normalize f)))
 (defun parse-invoice-xml (bytes)
   "Values: fields hash, format. NIL/NIL means other XML (UPD, act etc.)."

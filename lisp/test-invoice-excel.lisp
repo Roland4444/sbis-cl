@@ -42,6 +42,9 @@
               (setf (gethash "amount_rub" fields) (format nil "~D.~2,'0D" (floor amount 100) (mod amount 100))
                     (gethash "supplier_bank" fields) (if (equal ext "xls") "ФИЛИАЛ \"РОСТОВСКИЙ\" АО \"АЛЬФА-БАНК\"" "КРАСНОДАРСКОЕ ОТДЕЛЕНИЕ N8619 ПАО СБЕРБАНК г. Краснодар")
                     (gethash "_combo" fields) (json-object "bank_recovery" (json-object "status" "verified")))
+              ;; Synthetic VAT code used only to exercise the local wire/queue fixture.
+              ;; This is not a statement about the original document's tax rate.
+              (setf (gethash "vat_rate" fields) "22%" (gethash "vat_status" fields) "taxable")
               (queue-invoice id meta fields "ai" 1)
               (assert (equal (status-of id) "WAITING_BITRIX"))
               (let* ((body (read-octets (request-path id (request-id-for id "invoice" 1) "invoice")))
@@ -49,6 +52,7 @@
                 (durable-write (spool-path (format nil "wire/~A.invoice" ext)) body)
                 (assert (equal (text-field encoded 32) (invoice-excel-mime ext)))
                 (assert (equal (text-field encoded 17) (jget fields "supplier_bank")))
+                (assert (equal (text-field encoded 37) "22%"))
                 (assert (equal (cdr (assoc 21 encoded)) amount))
                 (assert (equalp (cdr (assoc 33 encoded)) original))
                 (assert (equal (text-field encoded 5) (sha256 original))))))

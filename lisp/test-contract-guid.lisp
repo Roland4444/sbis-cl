@@ -91,123 +91,13 @@
             (or (null attachment) (string-equal attachment name))
             (contract-local-attachment-p m members manifest)))) members))
 
+;; Office extraction lives in pipeline.lisp and is shared by the invoice path.
 (defun contract-local-docx-text (path)
-  (let ((bytes nil))
-    (zip:with-zipfile (archive path)
-      (zip:do-zipfile-entries (name entry archive)
-        (when (equal name "word/document.xml")
-          (when bytes (error "Duplicate document.xml"))
-          (unless (<= 1 (zip::zipfile-entry-size entry) *max-file-bytes*) (error "DOCX XML too large"))
-          (setf bytes (zip:zipfile-entry-contents entry)))))
-    (unless bytes (error "DOCX document.xml missing"))
-    (call-with-xml bytes
-      (lambda (root)
-        (with-output-to-string (out)
-          (labels ((walk (node)
-                     (when (xmls:node-p node)
-                       (let ((name (xmls:node-name node)))
-                         (cond ((equal name "t") (write-string (xml-node-text node) out))
-                               ((equal name "tab") (write-char #\Tab out))
-                               ((member name '("br" "cr") :test #'equal) (terpri out))
-                               (t (mapc #'walk (xmls:node-children node))
-                                  (when (member name '("p" "tc" "tr") :test #'equal) (terpri out))))))))
-            (walk root)))))))
-
-(defun contract-local-pdf-text (path)
-  (uiop:run-program (list "timeout" "120s" "pdftotext" "-layout" "-enc" "UTF-8" (namestring path) "-")
-                    :output :string :error-output *error-output* :external-format :utf-8))
-
+  (document-docx-text path))
 (defun contract-local-doc-text (path work)
-  "Extract Word text via LibreOffice UTF-8 TXT export; never convert to PDF."
-  (let* ((started (get-internal-real-time))
-         (lo-profile (merge-pathnames "lo-profile/" work))
-         (txt (merge-pathnames (make-pathname :name (pathname-name path) :type "txt") work)))
-    ;; Each contract gets a unique work directory. Refuse stale output.
-    (when (probe-file txt) (error "Unexpected pre-existing DOC text export: ~A" txt))
-    (uiop:run-program
-      (list "timeout" "120s" "libreoffice"
-            (concatenate 'string "-env:UserInstallation=file://" (namestring lo-profile))
-            "--headless" "--convert-to" "txt:Text (encoded):UTF8"
-            "--outdir" (namestring work) (namestring path))
-      :output *standard-output* :error-output *error-output*)
-    (unless (probe-file txt) (error "LibreOffice produced no TXT for DOC"))
-    (let ((text (uiop:read-file-string txt :external-format :utf-8)))
-      (when (and (plusp (length text)) (= (char-code (char text 0)) #xFEFF))
-        (setf text (subseq text 1)))
-      (format t "~&[CONTRACT EXTRACT] format=doc method=libreoffice-txt text_chars=~D elapsed_ms=~D~%"
-              (length text)
-              (round (* 1000 (- (get-internal-real-time) started)) internal-time-units-per-second))
-      text)))
-
+  (document-doc-text path work))
 (defun contract-local-spreadsheet-text (path work)
-  "Export XLS/XLSX via LibreOffice Calc to UTF-8 CSV, one file per sheet.
-   No PDF/print layout and no additional dependencies. Oversized or incomplete
-   exports are never silently truncated. The original workbook is unchanged."
-  (let* ((started (get-internal-real-time))
-         (ext (contract-local-extension (namestring path)))
-         (lo-profile (merge-pathnames "lo-profile/" work))
-         (outdir (merge-pathnames "csv/" work))
-         (filter "csv:Text - txt - csv (StarCalc):44,34,76,1,,0,false,true,true,false,false,-1"))
-    ;; Each contract has its own work directory. Never consume a stale export.
-    (when (probe-file outdir) (error "Unexpected pre-existing CSV output directory: ~A" outdir))
-    (ensure-directories-exist (merge-pathnames "placeholder" outdir))
-    (let* ((report (uiop:run-program
-                     (list "timeout" "120s" "env" "LC_ALL=C.UTF-8" "libreoffice"
-                           (concatenate 'string "-env:UserInstallation=file://" (namestring lo-profile))
-                           "--headless" "--convert-to" filter
-                           "--outdir" (namestring outdir) (namestring path))
-                     :output :string :error-output *error-output* :external-format :utf-8))
-           (files (uiop:directory-files outdir (make-pathname :name :wild :type "csv")))
-           (lines (uiop:split-string report :separator '(#\Newline)))
-           (sheet-lines (remove-if-not (lambda (line) (starts-with line "Writing sheet ")) lines))
-           (ordered nil))
-      (write-string report *standard-output*)
-      (unless (and files (<= (length files) 256))
-        (error "LibreOffice produced no CSV or too many worksheets"))
-      ;; -1 writes sheet-specific names. Refuse a legacy first-sheet-only export.
-      (unless (every (lambda (p) (starts-with (file-namestring p)
-                                               (concatenate 'string (pathname-name path) "-"))) files)
-        (error "LibreOffice did not produce all-sheet CSV output"))
-      ;; Use the exported workbook order and detect missing/overwritten outputs.
-      (unless (= (length sheet-lines) (length files))
-        (error "Incomplete CSV export or unsupported LibreOffice output: ~D sheets, ~D files"
-               (length sheet-lines) (length files)))
-      (dolist (line sheet-lines)
-        (let ((matches (remove-if-not
-                         (lambda (p) (ends-with (string-right-trim '(#\Return) line)
-                                                (namestring p))) files)))
-          (unless (and (= (length matches) 1) (not (member (first matches) ordered :test #'equal)))
-            (error "Cannot uniquely match exported worksheet: ~A" line))
-          (push (first matches) ordered)))
-      (setf ordered (nreverse ordered))
-      (let ((parts nil) (total 0) (total-bytes 0))
-        (dolist (csv ordered)
-          ;; UTF-8 uses at most four bytes per character. Bound memory before reading.
-          (with-open-file (in csv :element-type '(unsigned-byte 8))
-            (incf total-bytes (file-length in)))
-          (when (> total-bytes (+ (* 4 *contract-max-text-chars*) (* 3 (length ordered))))
-            (format t "~&[CONTRACT REVIEW] spreadsheet CSV exceeds text budget; no CRM request~%")
-            (return-from contract-local-spreadsheet-text (values nil :manual-review)))
-          (let* ((text (uiop:read-file-string csv :external-format :utf-8))
-                 (header (format nil "~%=== SHEET: ~A ===~%" (file-namestring csv))))
-            (when (and (plusp (length text)) (= (char-code (char text 0)) #xFEFF))
-              (setf text (subseq text 1)))
-            (incf total (+ (length header) (length text) 1))
-            (when (> total *contract-max-text-chars*)
-              (format t "~&[CONTRACT REVIEW] spreadsheet text exceeds ~D chars; no CRM request~%"
-                      *contract-max-text-chars*)
-              (return-from contract-local-spreadsheet-text (values nil :manual-review)))
-            (format t "~&[CONTRACT SHEET] file=~A text_chars=~D~%" (file-namestring csv) (length text))
-            (push (list header text) parts)))
-        (let ((text (with-output-to-string (out)
-                      (dolist (part (nreverse parts))
-                        (write-string (first part) out)
-                        (write-string (second part) out)
-                        (terpri out)))))
-          (format t "~&[CONTRACT EXTRACT] format=~A method=libreoffice-csv sheets=~D text_chars=~D elapsed_ms=~D~%"
-                  ext (length files) (length text)
-                  (round (* 1000 (- (get-internal-real-time) started)) internal-time-units-per-second))
-          text)))))
+  (document-office-text path work *contract-max-text-chars*))
 
 (defun contract-local-xml-text (bytes)
   (multiple-value-bind (fields fmt) (parse-invoice-xml bytes)
@@ -216,15 +106,16 @@
   ;; No invented SBIS XML contract schema. Only explicit contract-like XML roots
   ;; are accepted for generic AI extraction; other structured XML is manual review.
   (let ((root (call-with-xml bytes #'xmls:node-name)))
-    (if (member (string-downcase root) '("договор" "contract" "дополнительное соглашение" "supplement" "спецификация" "specification") :test #'equal)
+    (if (member (string-downcase root) '("договор" "contract" "дополнительноесоглашение" "дополнительное_соглашение" "допсоглашение" "supplement" "additionalagreement" "спецификация" "specification") :test #'equal)
         (values (decode-xml-octets bytes) nil)
         (values nil :manual-review))))
 
-(defun contract-local-text (path ext bytes work)
-  (cond ((equal ext "pdf") (contract-local-pdf-text path))
-        ((equal ext "docx") (contract-local-docx-text path))
-        ((equal ext "doc") (contract-local-doc-text path work))
-        ((member ext '("xls" "xlsx") :test #'equal) (contract-local-spreadsheet-text path work))
+(defun contract-local-text (path ext bytes work &key (timeout 690))
+  (cond ((equal ext "pdf") (contract-extract-pdf-text bytes (file-namestring path) :timeout timeout))
+        ((document-office-extension (namestring path))
+         (handler-case (document-office-text path work *contract-max-text-chars*)
+           (error (e) (format *error-output* "~&[DOCUMENT REVIEW] Office text: ~A~%" e)
+             (values nil :manual-review))))
         ((equal ext "xml") (contract-local-xml-text bytes))
         (t (error "Unsupported format ~A" ext))))
 
@@ -253,12 +144,16 @@
              (when (and create *contract-review-hook*)
                (funcall *contract-review-hook* (merge-pathnames "metadata.json" work) file recognized reason))
              :manual-review))
-    (multiple-value-bind (text skip) (contract-local-text (truename file) ext bytes (truename work))
+    (multiple-value-bind (text skip)
+        (handler-case (contract-local-text (truename file) ext bytes (truename work) :timeout timeout)
+          (contract-document-extraction-error (e)
+            (format t "~&[CONTRACT REVIEW] ~A; no CRM request~%" e)
+            (return-from contract-local-process-member (manual (princ-to-string e)))))
       (when skip
         (format t "~&[CONTRACT SKIP] ~A; no CRM request~%" skip)
         (return-from contract-local-process-member (if (eq skip :manual-review) (manual "Unsupported or unrecognized contract text") skip)))
       (unless (nonblank text)
-        (format t "~&[CONTRACT REVIEW] empty text; scanned PDF OCR is not implemented for contracts; no CRM request~%")
+        (format t "~&[CONTRACT REVIEW] empty or unusable text after extraction/OCR; no CRM request~%")
         (return-from contract-local-process-member (manual "No usable text or text exceeds limit")))
       (format t "~&[CONTRACT TEXT] text_chars=~D hard_limit=~D~%" (length text) *contract-max-text-chars*)
       (when (> (length text) *contract-max-text-chars*)

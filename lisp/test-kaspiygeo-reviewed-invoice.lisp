@@ -56,7 +56,11 @@
                   (attempt 2))
              (setf (gethash "document_type" approved) "invoice"
                    (gethash "payer_inn" approved) (jget meta "own_inn")
-                   (gethash "amount_rub" approved) (jget raw "amount_rub"))
+                   (gethash "amount_rub" approved) (jget raw "amount_rub")
+                   (gethash "vat_rate" approved) (jget raw "vat_rate")
+                   (gethash "vat_status" approved) (jget raw "vat_status")
+                   (gethash "vat_amount_rub" approved) (jget raw "vat_amount_rub")
+                   (gethash "_combo" approved) (jget raw "_combo"))
              (let ((validated (validate-invoice-fields (normalize-ai-invoice approved) meta)))
                ;; Validate the exact payload before changing spool state.
                (encode-invoice meta validated pdf "ai")

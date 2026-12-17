@@ -7,6 +7,7 @@ use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
 use crate::{bitrix::reply, contract_wire::ContractCreate, contract_mapping::{Mapping,production}, env, sha, wire::BitrixResponse, MAX_BODY};
+use crate::dedup::{Fingerprint, Ledger, CONTRACT_SUFFIX_TAG};
 
 fn inn(s: &str) -> bool {
     if !s.bytes().all(|b| b.is_ascii_digit()) { return false; }
@@ -141,6 +142,7 @@ impl Portal {
         let db=PgPool::connect(&env("DATABASE_URL")?).await.map_err(|_|anyhow::anyhow!("database connection failed"))?;
         let sql=format!("CREATE TABLE IF NOT EXISTS {} (op_key TEXT PRIMARY KEY, body_hash TEXT NOT NULL, business_key TEXT NOT NULL UNIQUE, state TEXT NOT NULL, item_id BIGINT, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())",table(m));
         sqlx::query(&sql).execute(&db).await?;
+        if !production(&m.target) { Ledger::Contract.migrate(&db).await?; }
         Ok(Self{rest,db,meta})
     }
     async fn find(&self,m:&Mapping,key:&str,business:bool)->Result<Option<i64>>{
@@ -152,27 +154,93 @@ impl Portal {
         if let Some(v)=a.first(){ensure!(v.get("categoryId").and_then(int)==Some(t.category_id),"wrong category");ensure!(v.get(name).and_then(Value::as_str)==Some(key),"contract lookup returned wrong identity");Ok(Some(v.get("id").and_then(int).context("missing id")?))}else{Ok(None)}
     }
     async fn finish(&self,m:&Mapping,key:&str,item:i64)->Result<()>{let q=format!("UPDATE {} SET state='CREATED',item_id=$2,updated_at=now() WHERE op_key=$1",table(m));sqlx::query(&q).bind(key).bind(item).execute(&self.db).await?;Ok(())}
+    async fn legacy_contract_title(&self,m:&Mapping,item:i64,key:&str,business:&str)->Result<Option<String>> {
+        let r=self.rest.call("crm.item.get",json!({"entityTypeId":m.target.entity_type_id,"id":item,"useOriginalUfNames":"Y"})).await?;
+        let v=normalize_readback(&self.meta,r.get("item").context("missing legacy contract")?)?;
+        if v.get("id").and_then(int)!=Some(item)
+            || v.get("categoryId").and_then(int)!=Some(m.target.category_id)
+            || v.get(m.source_field.as_str()).and_then(Value::as_str)!=Some(key)
+            || v.get(m.dedup_field.as_str()).and_then(Value::as_str)!=Some(business) {
+            return Ok(None);
+        }
+        Ok(v.get("title").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned))
+    }
     async fn checked(&self,m:&Mapping,id:&str,status:&str,item:i64,f:&Map<String,Value>)->BitrixResponse{
         let check=async{
             let r=self.rest.call("crm.item.get",json!({"entityTypeId":m.target.entity_type_id,"id":item,"useOriginalUfNames":"Y"})).await?;
             let item=normalize_readback(&self.meta,r.get("item").context("missing item")?)?;
-            m.verify(&item,f,&self.meta)
+            // The test marker is not a substantive CRM field. An existing
+            // card keeps its original title; verify every other mapped field.
+            // New cards and the production route retain full verification.
+            if status=="EXISTING" && !production(&m.target) {
+                let mut expected=f.clone();
+                expected.remove("title");
+                m.verify(&item,&expected,&self.meta)
+            } else {
+                m.verify(&item,f,&self.meta)
+            }
         }.await;
         match check{Ok(())=>reply(id,status,Some(item),None,None),Err(e)=>reply(id,"RECONCILE",Some(item),Some(e.to_string()),None)}
     }
     async fn register(&self,m:&Mapping,id:&str,c:&ContractCreate,data:&[u8],f:Map<String,Value>)->Result<BitrixResponse>{
         ensure!(!c.sbis_document_id.starts_with("00000000-0000-4000-8000-"),"synthetic fixtures cannot create CRM items");
-        let key=source_id(c);let business=dedup_key(c);let hash=sha(data);let t=table(m);
-        let q=format!("INSERT INTO {t}(op_key,body_hash,business_key,state) VALUES($1,$2,$3,'ACCEPTED') ON CONFLICT DO NOTHING");
-        let inserted=sqlx::query(&q).bind(&key).bind(&hash).bind(&business).execute(&self.db).await?.rows_affected()==1;
-        let q=format!("SELECT op_key,body_hash,state,item_id FROM {t} WHERE op_key=$1 OR business_key=$2");
-        let rows=sqlx::query(&q).bind(&key).bind(&business).fetch_all(&self.db).await?;
-        ensure!(rows.len()==1,"conflicting contract source/business keys");let row=&rows[0];
-        if row.get::<String,_>("op_key")!=key||row.get::<String,_>("body_hash")!=hash{return Ok(reply(id,"RECONCILE",None,Some("contract duplicate or changed payload; review required".into()),None));}
-        if let Some(item)=row.get::<Option<i64>,_>("item_id"){return Ok(self.checked(m,id,"EXISTING",item,&f).await);}
+        let key=source_id(c);
+        let business=dedup_key(c);
+        let t=table(m);
+        let (inserted,state,item_id)=if production(&m.target) {
+            // Keep the 1078 production journal and raw-hash policy unchanged.
+            let hash=sha(data);
+            let q=format!("INSERT INTO {t}(op_key,body_hash,business_key,state) VALUES($1,$2,$3,'ACCEPTED') ON CONFLICT DO NOTHING");
+            let inserted=sqlx::query(&q).bind(&key).bind(&hash).bind(&business).execute(&self.db).await?.rows_affected()==1;
+            let q=format!("SELECT op_key,body_hash,state,item_id FROM {t} WHERE op_key=$1 OR business_key=$2");
+            let rows=sqlx::query(&q).bind(&key).bind(&business).fetch_all(&self.db).await?;
+            ensure!(rows.len()==1,"conflicting contract source/business keys");
+            let row=&rows[0];
+            if row.get::<String,_>("op_key")!=key||row.get::<String,_>("body_hash")!=hash {
+                return Ok(reply(id,"RECONCILE",None,Some("contract duplicate or changed payload; review required".into()),None));
+            }
+            (inserted,row.get::<String,_>("state"),row.get::<Option<i64>,_>("item_id"))
+        } else {
+            let hash=Fingerprint::new(data,CONTRACT_SUFFIX_TAG)?;
+            let ledger=Ledger::Contract;
+            let Some(op)=ledger.lookup(&self.db,&key,&business,&hash).await? else {
+                return Ok(reply(id,"RECONCILE",None,Some("contract source/business identity conflict; review required".into()),None));
+            };
+            let matches=if let Some(stored)=op.neutral.as_deref() {
+                stored==hash.neutral.as_str()
+            } else {
+                let proven=if op.raw==hash.raw {
+                    true
+                } else if let Some(item)=op.item_id.filter(|_| op.state=="CREATED") {
+                    let title=self.legacy_contract_title(m,item,&key,&business).await?;
+                    title.as_deref().is_some_and(|title| {
+                        // Test titles append one space plus the opaque marker.
+                        // Test all allowed trailing candidates, including no
+                        // marker, but trust ONLY an exact old wire digest.
+                        let mut candidates=vec![None,Some("")];
+                        for (pos,_) in title.match_indices(' ') {
+                            let suffix=&title[pos+1..];
+                            if !suffix.is_empty() && suffix.chars().count()<=100
+                                && !suffix.chars().any(|c|c.is_control()) {
+                                candidates.push(Some(suffix));
+                            }
+                        }
+                        hash.proves_legacy(&op.raw,candidates)
+                    })
+                } else {
+                    false
+                };
+                proven && ledger.adopt(&self.db,&key,&business,&op,&hash).await?
+            };
+            if !matches {
+                return Ok(reply(id,"RECONCILE",None,Some("contract payload differs beyond test title suffix or legacy digest cannot be proved; review required".into()),None));
+            }
+            (op.inserted,op.state,op.item_id)
+        };
+        if let Some(item)=item_id{return Ok(self.checked(m,id,"EXISTING",item,&f).await);}
         if let Some(item)=self.find(m,&key,false).await?{self.finish(m,&key,item).await?;return Ok(self.checked(m,id,"EXISTING",item,&f).await);}
         if self.find(m,&business,true).await?.is_some(){return Ok(reply(id,"RECONCILE",None,Some("CRM contract business duplicate".into()),None));}
-        if !inserted&&row.get::<String,_>("state")!="ACCEPTED"{return Ok(reply(id,"RECONCILE",None,Some("previous add may have succeeded; no automatic retry".into()),None));}
+        if !inserted&&state!="ACCEPTED"{return Ok(reply(id,"RECONCILE",None,Some("previous add may have succeeded; no automatic retry".into()),None));}
         let rest_fields=wire_fields(&self.meta,f.clone())?;
         let q=format!("UPDATE {t} SET state='CREATING',updated_at=now() WHERE op_key=$1 AND state='ACCEPTED'");
         let won=sqlx::query(&q).bind(&key).execute(&self.db).await?.rows_affected()==1;

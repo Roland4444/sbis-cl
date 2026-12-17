@@ -19,6 +19,7 @@ pub mod contract_wire {
     include!(concat!(env!("OUT_DIR"), "/relits.sbis.contract.v1.rs"));
 }
 pub mod bitrix;
+pub(crate) mod dedup;
 pub mod mapping;
 pub const BQ: &str = "relits.test1134.bitrix.requests";
 pub const BR: &str = "relits.test1134.bitrix.responses.sbis";

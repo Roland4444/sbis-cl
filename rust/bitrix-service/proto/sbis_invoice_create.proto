@@ -52,4 +52,6 @@ message InvoiceCreate {
   // ---- Diagnostics, not authoritative CRM data ----
   optional string extraction_method = 35;   // xml | pdf_text | docx_text | ocr | qwen3.
   optional double extraction_confidence = 36;// Model confidence only, not a guarantee of accuracy.
+  // Single explicitly verified VAT option. "exempt" is distinct from "0%".
+  optional string vat_code = 37;
 }

@@ -24,9 +24,10 @@ const OLLAMA_DEFAULT_TIMEOUT: u32 = 180;
 const OLLAMA_MIN_TIMEOUT: u32 = 5;
 const OLLAMA_MAX_TIMEOUT: u32 = 600;
 const CONTRACT_REQUEST_PREFIX: &str = "contract-probe-";
+const CONTRACT_PDF_TEXT_PREFIX: &str = "contract-pdf-text-";
 const CONTRACT_CHUNK_REQUEST_MARKER: &str = "-chunk-";
 const CONTRACT_TOTAL_TIMEOUT_MAX: u32 = 7_200;
-const SERVICE_BUILD_TAG: &str = "v0.6.4-weekly-replay-v11";
+const SERVICE_BUILD_TAG: &str = "v0.6.4-unified-document-text";
 
 // Print only service configuration; never dump the whole process environment.
 fn log_env(name: &str, default: Option<&str>) {
@@ -133,6 +134,23 @@ async fn start_service() -> Result<()> {
 
 async fn inference(c: &reqwest::Client, base: &str, text_model: &str, mut r: AiRequest, id: &str) -> Result<Value> {
     ensure!(r.request_id == id && !r.prompt.is_empty(), "invalid request");
+    if id.starts_with(CONTRACT_PDF_TEXT_PREFIX) {
+        ensure!(r.prompt == "extract-document-text" && r.json_schema.is_none()
+            && r.document_mime.as_deref() == Some("application/pdf")
+            && r.images.is_empty()
+            && r.document_name.as_deref().is_some_and(|name| name.to_ascii_lowercase().ends_with(".pdf")),
+            "invalid contract PDF extraction request");
+        let bytes = r.document_content.take().context("missing contract PDF bytes")?;
+        let started = Instant::now();
+        let seconds = r.timeout_seconds.unwrap_or(1800).clamp(OLLAMA_MIN_TIMEOUT, CONTRACT_TOTAL_TIMEOUT_MAX);
+        println!("[CONTRACT PDF TEXT START] id={id} bytes={} timeout_s={seconds}", bytes.len());
+        // Await the bounded blocking worker instead of detaching it on timeout.
+        // On expiry the producer stops rendering, joins its existing OCR workers.
+        let text = pdf_input::prepare_contract_text(bytes, Duration::from_secs(u64::from(seconds))).await?;
+        println!("[CONTRACT PDF TEXT DONE] id={id} chars={} elapsed_ms={}", text.chars().count(), started.elapsed().as_millis());
+        transport_event("CONTRACT_PDF_TEXT_DONE", id, Some(started.elapsed().as_millis()), None);
+        return Ok(json!({"message":{"content":text},"prompt_eval_count":0,"eval_count":0}));
+    }
     // Contract probes carry full text. Never fall through to invoice/vision
     // routes if a contract request has incompatible fields.
     if id.starts_with(CONTRACT_REQUEST_PREFIX) {
@@ -484,7 +502,9 @@ async fn handle_ai_request(client: &reqwest::Client, base: &str, text_model: &st
                     }
                     Err(e) => {
                         r.error = Some(format!("AI preparation/inference failed: {e:#}"));
-                        r.retryable = !(id.starts_with(CONTRACT_REQUEST_PREFIX) && format!("{e:#}").contains("[CONTRACT REVIEW]"));
+                        let reason = format!("{e:#}");
+                        r.retryable = !(id.starts_with(CONTRACT_REQUEST_PREFIX) && reason.contains("[CONTRACT REVIEW]")
+                            || id.starts_with(CONTRACT_PDF_TEXT_PREFIX) && reason.contains("manual review"));
                     }
                 }
             }
@@ -596,3 +616,6 @@ mod contract_route_tests;
 
 #[cfg(test)]
 mod clean_scan_tests;
+
+#[cfg(test)]
+mod unified_document_tests;

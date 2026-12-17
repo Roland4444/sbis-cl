@@ -10,12 +10,17 @@ fn invoice_attachment_type(name: &str, mime: &str, bytes: &[u8]) -> bool {
         "application/pdf" => name.ends_with(".pdf") && bytes.starts_with(b"%PDF-"),
         "application/vnd.ms-excel" => name.ends_with(".xls") && bytes.starts_with(&[0xD0,0xCF,0x11,0xE0,0xA1,0xB1,0x1A,0xE1]),
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => name.ends_with(".xlsx") && bytes.starts_with(b"PK\x03\x04"),
+        "application/msword" => name.ends_with(".doc") && bytes.starts_with(&[0xD0,0xCF,0x11,0xE0,0xA1,0xB1,0x1A,0xE1]),
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => name.ends_with(".docx") && bytes.starts_with(b"PK\x03\x04"),
         _ => false,
     }
 }
 
 pub fn validate(i: &InvoiceCreate) -> Result<()> {
     ensure!(i.source_system == "sbis", "source_system must be sbis");
+    if let Some(code) = i.vat_code.as_deref() {
+        ensure!(matches!(code, "0%"|"5%"|"7%"|"10%"|"20%"|"22%"|"exempt"), "invalid invoice VAT code");
+    }
     for (name, value) in [
         ("sbis_account", &i.sbis_account),
         ("sbis_document_id", &i.sbis_document_id),
@@ -338,4 +343,14 @@ fn invoice_native_excel_attachment_types() {
     assert!(!invoice_attachment_type("source.xls", "application/vnd.ms-excel", b"%PDF-"));
     assert!(invoice_attachment_type("source.pdf", "application/pdf", b"%PDF-"));
     assert!(!invoice_attachment_type("source.pdf", "application/vnd.ms-excel", b"%PDF-"));
+}
+
+#[cfg(test)]
+#[test]
+fn unified_document_word_attachments() {
+    assert!(invoice_attachment_type("a.DOC", "application/msword", &[0xD0,0xCF,0x11,0xE0,0xA1,0xB1,0x1A,0xE1]));
+    let mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    assert!(invoice_attachment_type("a.docx", mime, b"PK\x03\x04"));
+    assert!(!invoice_attachment_type("a.docx", mime, b"%PDF-"));
+    assert!(!invoice_attachment_type("a.pdf", mime, b"PK\x03\x04"));
 }

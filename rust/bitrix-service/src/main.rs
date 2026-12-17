@@ -80,6 +80,8 @@ fn main() -> Result<()> {
         "BITRIX_TEST_STAGE_ID",
         "BITRIX_ALLOWED_PAYER_INNS",
         "CONTRACT_MAPPING_FILE",
+        "CONTRACT_ENABLED",
+        "ALLOW_CONTRACT_WRITE",
         "ALLOW_CONTRACT_PRODUCTION_WRITE",
     ];
     let mut settings = std::collections::HashMap::new();
@@ -99,6 +101,42 @@ fn main() -> Result<()> {
         }
     }
     start_service()
+}
+
+// One service consumes both request types. Existing test-write + ALLOW_TEST_WRITE
+// authorizes both test mappings unless explicitly disabled in .env.
+// Production remains doubly opt-in; mapping changes alone can never enable it.
+fn configured_switch(name: &str, value: Option<&str>, default: bool) -> Result<bool> {
+    match value {
+        None => Ok(default),
+        Some("YES") => Ok(true),
+        Some("NO") => Ok(false),
+        Some(_) => bail!("{name} must be YES or NO"),
+    }
+}
+
+fn contract_startup_flags(
+    mode: &str, allow_test: bool, enabled: Option<&str>, allow_contract: Option<&str>,
+    legacy_enable: bool, legacy_write: bool, production_write: bool,
+) -> Result<(bool, bool, bool)> {
+    let enabled = configured_switch("CONTRACT_ENABLED", enabled, true)?;
+    let allowed = configured_switch("ALLOW_CONTRACT_WRITE", allow_contract, true)?;
+    if !enabled && (legacy_enable || legacy_write || production_write) {
+        bail!("contract command-line flags conflict with CONTRACT_ENABLED=NO");
+    }
+    if !allowed && (legacy_write || production_write) {
+        bail!("contract write flags conflict with ALLOW_CONTRACT_WRITE=NO");
+    }
+    if production_write && !legacy_write {
+        bail!("production requires explicit --allow-contract-write");
+    }
+    if legacy_write && (!enabled || mode != "test-write") {
+        bail!("contract write requires CONTRACT_ENABLED=YES and BITRIX_MODE=test-write");
+    }
+    // A production mapping is still refused by contract::authorize unless
+    // both the explicit production flag and ALLOW_CONTRACT_PRODUCTION_WRITE=YES are present.
+    let write = enabled && allowed && mode == "test-write" && (allow_test || legacy_write);
+    Ok((enabled, write, production_write))
 }
 
 #[tokio::main]
@@ -161,17 +199,16 @@ async fn start_service() -> Result<()> {
     } else {
         None
     };
-    let contracts_enabled = args.iter().any(|a| a == "--contract-test");
-    let contract_write = args.iter().any(|a| a == "--allow-contract-write");
-    let production_write = args
-        .iter()
-        .any(|a| a == "--allow-contract-production-write");
-    if production_write && !contract_write {
-        bail!("production requires explicit contract write flag");
-    }
-    if contract_write && (!contracts_enabled || mode != "test-write") {
-        bail!("contract write requires --contract-test and BITRIX_MODE=test-write");
-    }
+    let (contracts_enabled, contract_write, production_write) = contract_startup_flags(
+        &mode,
+        std::env::var("ALLOW_TEST_WRITE").as_deref() == Ok("YES"),
+        std::env::var("CONTRACT_ENABLED").ok().as_deref(),
+        std::env::var("ALLOW_CONTRACT_WRITE").ok().as_deref(),
+        args.iter().any(|a| a == "--contract-test"),
+        args.iter().any(|a| a == "--allow-contract-write"),
+        args.iter().any(|a| a == "--allow-contract-production-write"),
+    )?;
+    println!("[CONFIG] contract_route={contracts_enabled} contract_write_enabled={contract_write} production_write={production_write}");
     let contracts = if contracts_enabled {
         Some(
             contract::Route::new(
@@ -308,7 +345,7 @@ async fn run(
                         "DRY_RUN",
                         None,
                         None,
-                        Some(json!({"entityTypeId":target.entity_type_id,"fields":f}).to_string()),
+                        Some(json!({"entityTypeId":target.entity_type_id,"fields":f,"vat_code":i.vat_code,"vat_enum_resolution":"requires portal metadata"}).to_string()),
                     )
                 }
             }
@@ -325,4 +362,16 @@ async fn run(
         println!("{id} {}", r.status);
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn unified_document_contract_startup() {
+    assert_eq!(contract_startup_flags("test-write", true, None, None, false, false, false).unwrap(), (true,true,false));
+    assert_eq!(contract_startup_flags("dry-run", true, None, None, false, false, false).unwrap(), (true,false,false));
+    assert_eq!(contract_startup_flags("test-write", false, None, None, false, false, false).unwrap(), (true,false,false));
+    assert_eq!(contract_startup_flags("test-write", true, Some("NO"), None, false, false, false).unwrap(), (false,false,false));
+    assert_eq!(contract_startup_flags("test-write", true, None, Some("NO"), false, false, false).unwrap(), (true,false,false));
+    assert!(contract_startup_flags("test-write", true, Some("NO"), None, true, true, false).is_err());
+    assert!(contract_startup_flags("test-write", true, None, None, false, false, true).is_err());
 }

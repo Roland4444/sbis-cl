@@ -2,7 +2,7 @@
 use crate::local_ocr;
 use anyhow::{bail, ensure, Context, Result};
 use image::{codecs::png::PngEncoder, ExtendedColorType, ImageEncoder};
-use std::{path::PathBuf, time::Instant};
+use std::{path::PathBuf, time::{Duration, Instant}};
 
 pub struct PreparedPdf {
     pub text: Option<String>,
@@ -13,6 +13,10 @@ pub struct PreparedPdf {
 const MAX_PDF: usize = 7 * 1024 * 1024;
 const MAX_PAGES: usize = 8;
 const MAX_TEXT_CHARS: usize = 150_000;
+// Contracts use the same PDF/OCR pipeline but feed the existing chunk recognizer.
+// Do not use the invoice-specific 8-page cap for legal documents.
+const MAX_CONTRACT_PAGES: usize = 128;
+const MAX_CONTRACT_TEXT_CHARS: usize = 256_000;
 const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 
 pub async fn prepare(bytes: Vec<u8>) -> Result<PreparedPdf> {
@@ -28,6 +32,28 @@ pub async fn prepare_mode(bytes: Vec<u8>, mode: &str) -> Result<PreparedPdf> {
         std::panic::catch_unwind(|| prepare_sync(bytes, &mode))
             .map_err(|_| anyhow::anyhow!("PDF preparation panicked; manual review"))?
     }).await.context("PDF preparation task failed")?
+}
+
+/// Extract text only. No Qwen, invoice prompts, image-mode inference or CRM call.
+pub async fn prepare_contract_text(bytes: Vec<u8>, timeout: Duration) -> Result<String> {
+    ensure!(!bytes.is_empty() && bytes.len() <= MAX_PDF && bytes.starts_with(b"%PDF-"),
+        "invalid/oversize PDF; manual review");
+    let deadline = Instant::now().checked_add(timeout).context("invalid PDF extraction timeout")?;
+    let prepared = tokio::task::spawn_blocking(move || {
+        std::panic::catch_unwind(|| prepare_sync_cached_limits(
+            bytes, "auto", None, MAX_CONTRACT_PAGES, MAX_CONTRACT_TEXT_CHARS, Some(deadline),
+        )).map_err(|_| anyhow::anyhow!("PDF preparation panicked; manual review"))?
+    }).await.context("contract PDF preparation worker failed")??;
+    ensure!(prepared.images.is_empty() && prepared.native_missing_pages.is_empty(),
+        "contract text extraction incomplete; manual review");
+    prepared.text.context("no usable PDF text; manual review")
+}
+
+fn extraction_deadline(deadline: Option<Instant>) -> Result<()> {
+    if let Some(deadline) = deadline {
+        ensure!(Instant::now() < deadline, "PDF text extraction deadline exceeded");
+    }
+    Ok(())
 }
 
 fn usable_text(text: &str) -> bool {
@@ -98,24 +124,31 @@ fn prepare_sync(bytes: Vec<u8>, mode: &str) -> Result<PreparedPdf> {
     prepare_sync_cached(bytes, mode, None)
 }
 
-fn prepare_sync_cached(bytes: Vec<u8>, mode: &str, mut vision_cache: Option<&mut VisionCache>) -> Result<PreparedPdf> {
+fn prepare_sync_cached(bytes: Vec<u8>, mode: &str, vision_cache: Option<&mut VisionCache>) -> Result<PreparedPdf> {
+    prepare_sync_cached_limits(bytes, mode, vision_cache, MAX_PAGES, MAX_TEXT_CHARS, None)
+}
+
+fn prepare_sync_cached_limits(bytes: Vec<u8>, mode: &str, mut vision_cache: Option<&mut VisionCache>,
+                              max_pages: usize, max_text_chars: usize, deadline: Option<Instant>) -> Result<PreparedPdf> {
+    extraction_deadline(deadline)?;
     ensure!(matches!(mode, "auto" | "text" | "combo-text" | "ocr" | "vision"), "invalid OLLAMA_PDF_MODE");
     let pdf = hayro::hayro_syntax::Pdf::new(bytes.clone())
-        .map_err(|e| anyhow::anyhow!("Hayro PDF parse failed: {e:?}"))?;
+        .map_err(|e| anyhow::anyhow!("Hayro PDF parse failed: {e:?}; manual review"))?;
     let total = pdf.pages().len();
-    ensure!(total > 0 && total <= MAX_PAGES, "empty or >8-page PDF; manual review, never truncate");
+    ensure!(total > 0 && total <= max_pages, "empty or >{max_pages}-page PDF; manual review, never truncate");
 
     let extracted = if matches!(mode, "auto" | "text" | "combo-text") {
         std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem_by_pages(&bytes).ok())
             .ok().flatten().filter(|pages| pages.len() == total)
     } else { None };
+    extraction_deadline(deadline)?;
     let mut texts = extracted.unwrap_or_else(|| vec![String::new(); total]);
     let missing: Vec<usize> = (0..total)
         .filter(|&i| matches!(mode, "ocr" | "vision") || !usable_text(&texts[i]))
         .collect();
     if missing.is_empty() {
         println!("[PDF] {total} page(s), native text only");
-        return finish_text(texts);
+        return finish_text_limit(texts, max_text_chars);
     }
     if mode == "combo-text" {
         return finish_partial_native_text(texts, missing);
@@ -131,6 +164,7 @@ fn prepare_sync_cached(bytes: Vec<u8>, mode: &str, mut vision_cache: Option<&mut
         ..Default::default()
     };
     let render_page = |index: usize| -> Result<Vec<u8>> {
+        extraction_deadline(deadline)?;
         let render_started = Instant::now();
         let page = pdf.pages().iter().nth(index).context("PDF page not found")?;
         let (width, height) = page.render_dimensions();
@@ -191,7 +225,8 @@ fn prepare_sync_cached(bytes: Vec<u8>, mode: &str, mut vision_cache: Option<&mut
         println!("[OCR] page {} confidence={:?}", index + 1, page.confidence);
         texts[index] = page.text;
     }
-    finish_text(texts)
+    extraction_deadline(deadline)?;
+    finish_text_limit(texts, max_text_chars)
 }
 
 // COMBO keeps native text from usable pages instead of dropping the entire
@@ -210,10 +245,13 @@ fn finish_partial_native_text(mut texts: Vec<String>, missing: Vec<usize>) -> Re
 }
 
 fn finish_text(texts: Vec<String>) -> Result<PreparedPdf> {
+    finish_text_limit(texts, MAX_TEXT_CHARS)
+}
+fn finish_text_limit(texts: Vec<String>, max_text_chars: usize) -> Result<PreparedPdf> {
     let text = texts.into_iter().enumerate()
         .map(|(i, text)| format!("--- PAGE {} ---\n{}", i+1, text))
         .collect::<Vec<_>>().join("\n\n");
-    ensure!(text.chars().count() <= MAX_TEXT_CHARS, "PDF text too long for pilot; manual review");
+    ensure!(text.chars().count() <= max_text_chars, "PDF text exceeds {max_text_chars} characters; manual review");
     Ok(PreparedPdf { text: Some(text), images: vec![], native_missing_pages: vec![] })
 }
 

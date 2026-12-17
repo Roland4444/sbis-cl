@@ -261,6 +261,83 @@
   (assert (= 9223372036854775807 (contract-test-amount-kopecks "92233720368547758.07")))
   (format t "~&[CONTRACT MONEY ASSERTIONS] PASS~%") t)
 
+;; The extraction request uses the existing AiRequest/AiResponse and AI queues,
+;; but is routed to native PDF extraction + local OCR, not invoice inference.
+(defparameter *contract-pdf-extraction-timeout* 1800)
+(define-condition contract-document-extraction-error (error)
+  ((reason :initarg :reason :reader contract-document-extraction-reason))
+  (:report (lambda (c stream) (write-string (contract-document-extraction-reason c) stream))))
+(defun contract-pdf-text-request (id bytes name seconds)
+  (unless (and (pdf-p bytes) (<= (length bytes) *max-file-bytes*)
+               (stringp name) (ends-with name ".pdf")
+               (safe-id-p id) (starts-with id "contract-pdf-text-"))
+    (error 'contract-document-extraction-error :reason "Некорректный PDF или превышен лимит размера"))
+  (let ((out (octets)))
+    (pb-string out 1 id)
+    (pb-string out 4 "extract-document-text")
+    (pb-int out 7 seconds)
+    (pb-bytes out 9 bytes)
+    (pb-string out 10 "application/pdf")
+    (pb-string out 11 name)
+    (when (> (length out) (* 8 1024 1024))
+      (error 'contract-document-extraction-error :reason "PDF превышает лимит транспорта"))
+    out))
+(defun contract-extract-pdf-text (bytes name &key (timeout 690))
+  "Extract all pages in order (native text or local OCR). Never write CRM.
+A transport failure is a technical error, not a document recognition decision."
+  (let* ((*worker-control* (make-worker-control))
+         (*spool-directory* (absolute-directory *spool-directory* :create t))
+         (seconds (min *contract-ai-max-timeout-seconds*
+                       (max 5 *contract-pdf-extraction-timeout* timeout)))
+         (wait (+ seconds *contract-amqp-margin-seconds*))
+         (id (format nil "contract-pdf-text-~D-~D-~D" (get-universal-time)
+                     (sb-posix:getpid) (get-internal-real-time)))
+         (body (contract-pdf-text-request id bytes name seconds)))
+    (validate-rabbit-config)
+    (call-with-spool-lock
+     (lambda ()
+       (let ((worker (start-thread "CONTRACT-PDF-TEXT"
+                                  (lambda () (pdf-test-response-loop *ai-responses* "ai" id))))
+             (started (get-universal-time)))
+         (unwind-protect
+              (progn
+                (transport-event "CONTRACT_PDF_TEXT_REQUEST" id "bytes" (length bytes) "timeout_sec" seconds)
+                (with-rabbit ()
+                  (cl-bunny:queue.declare :name *ai-requests* :passive t)
+                  (cl-bunny:queue.declare :name *ai-responses* :passive t)
+                  (cl-bunny:channel.confirm)
+                  (confirmed-publish *ai-requests* *ai-responses* "AiRequest" id body))
+                (format t "~&[CONTRACT PDF TEXT] request=~A bytes=~D timeout=~D sec~%" id (length bytes) seconds)
+                (finish-output)
+                (loop
+                  (let ((response (first (response-files "ai" id))))
+                    (when response
+                      (let* ((fields (decode-flat (read-octets response)))
+                             (content (text-field fields 3))
+                             (failure (or (text-field fields 4) "Unknown extraction error")))
+                        (unless (equal (text-field fields 1) id) (error "PDF text response correlation mismatch"))
+                        (unless (= (or (cdr (assoc 2 fields)) 0) 1)
+                          (if (= (or (cdr (assoc 8 fields)) 0) 1)
+                              (error "PDF extraction technical failure: ~A" failure)
+                              (error 'contract-document-extraction-error
+                                     :reason (format nil "Не удалось извлечь текст PDF/OCR: ~A"
+                                                     (subseq failure 0 (min 900 (length failure)))))))
+                        (unless (and (nonblank content) (search "--- PAGE 1 ---" content)
+                                     (<= (length content) 256000))
+                          (error 'contract-document-extraction-error :reason "PDF/OCR не вернул пригодный полный текст"))
+                        (write-text (spool-path (format nil "contract-probes/~A.txt" id)) content)
+                        (transport-event "CONTRACT_PDF_TEXT_RESULT" id "chars" (length content)
+                                         "service_ms" (or (cdr (assoc 5 fields)) 0))
+                        (format t "~&[CONTRACT PDF TEXT READY] id=~A chars=~D service_ms=~D elapsed_sec=~D~%"
+                                id (length content) (or (cdr (assoc 5 fields)) 0)
+                                (- (get-universal-time) started))
+                        (finish-output)
+                        (return content))))
+                  (when (>= (- (get-universal-time) started) wait)
+                    (error "PDF extraction timeout ~A; request may still complete" id))
+                  (sleep 0.2)))
+           (stop-threads (list worker))))))))
+
 (defun contract-recognize-text (c text &key (timeout 690))
   "Recognize text extracted in this run; no CRM write. Optional expected fields are assertions."
   (let* ((*worker-control* (make-worker-control))
